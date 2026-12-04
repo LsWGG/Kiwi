@@ -81,3 +81,17 @@ async def test_auto_title_keeps_short_question(client):
         assert created["title"] == "你好"
     finally:
         await client.delete(f"/api/chat/sessions/{created['id']}")
+
+
+def test_clean_messages_preserves_stopped_flag():
+    from app.routers.chat_sessions import _clean_messages
+
+    cleaned = _clean_messages(
+        [
+            {"role": "user", "content": "长回答"},
+            {"role": "assistant", "content": "半截回答", "stopped": True},
+            {"role": "assistant", "content": "完整回答", "stopped": False},
+        ]
+    )
+    assert cleaned[1]["stopped"] is True
+    assert "stopped" not in cleaned[2]

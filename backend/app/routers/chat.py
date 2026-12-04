@@ -429,6 +429,35 @@ async def _prepare_chat(
     client = llm_factory.get_client(cfg.base_url, api_key or None, model_name)
     trace.model = model_name
 
+    if data.continue_mode:
+        # 续写：不重新规划 / 检索，也不展示引用，只要求模型接着半截回答写。
+        system_prompt = (
+            "你正在续写一段被用户中断的回答。请从已有回答的最后一句之后直接续写，"
+            "只输出剩余内容；不要重复已经写出的部分，不要重新开头，不要解释你在续写。"
+        )
+        openai_msgs = [{"role": "system", "content": system_prompt}]
+        for item in data.messages:
+            if item.get("role") in ("user", "assistant"):
+                openai_msgs.append(
+                    {
+                        "role": item["role"],
+                        "content": str(item.get("content", "")),
+                    }
+                )
+        stage("generate", "start", "正在继续生成")
+        return _PreparedChat(
+            openai_msgs=openai_msgs,
+            citations=[],
+            intent=intent,
+            cfg=cfg,
+            client=client,
+            model_name=model_name,
+            notices=[],
+            kb_ids=kb_ids,
+            kb_id=bound_kb_id,
+            trace=trace,
+        )
+
     # 规划检索路径：时间窗口、知识库查询、是否联网。规则解析先跑；
     # Agent 模式再让模型补充查询，模型失败 / 超时会回退到规则结果。
     # 追问（「北京」「那上周呢」）先补全成完整问题，再交给规则 / 模型规划。

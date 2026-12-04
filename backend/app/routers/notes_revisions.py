@@ -2,10 +2,12 @@
 
 import logging
 import mimetypes
+import re
 import uuid
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +40,97 @@ from app.services.object_store import get_object_store, normalize_key
 from app.services.source_paths import resolve_raw_path, storage_key
 
 logger = logging.getLogger("kiwi.notes.revisions")
+
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _parse_range(value: str, size: int) -> tuple[int, int] | None | str:
+    match = _RANGE_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    start_text, end_text = match.groups()
+    if not start_text and not end_text:
+        return None
+    if not start_text:
+        length = int(end_text)
+        if length <= 0:
+            return None
+        start = max(0, size - length)
+        end = size - 1
+    else:
+        start = int(start_text)
+        end = int(end_text) if end_text else size - 1
+    if size <= 0 or start >= size or start > end:
+        return "invalid"
+    return start, min(end, size - 1)
+
+
+def _inline_disposition(filename: str) -> str:
+    """构造可安全写入 HTTP 头的内联文件名。
+
+    Starlette 的响应头按 latin-1 编码；中文文件名直接拼进
+    ``filename="..."`` 会抛 UnicodeEncodeError（PDF 原始文件因此 500）。
+    这里提供 ASCII 回退名 + RFC 5987 的 ``filename*=UTF-8''``。
+    """
+    name = (
+        str(filename or "file")
+        .replace('"', "")
+        .replace("\r", "")
+        .replace("\n", "")
+        .strip()
+        or "file"
+    )
+    ascii_name = name.encode("ascii", "ignore").decode("ascii").strip() or "file"
+    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+def _object_stream_response(
+    request: Request,
+    store,
+    key: str,
+    stat,
+    *,
+    filename: str,
+    content_type: str,
+):
+    """流式返回对象存储文件，支持 Range 与正确的响应头。"""
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600",
+        "Content-Disposition": _inline_disposition(filename),
+    }
+    if stat.etag:
+        headers["ETag"] = f'"{stat.etag.strip(chr(34))}"'
+    start, end = 0, max(0, stat.size - 1)
+    status_code = 200
+    range_header = request.headers.get("range")
+    if range_header:
+        parsed = _parse_range(range_header, stat.size)
+        if parsed == "invalid":
+            return Response(
+                status_code=416,
+                headers={
+                    "Content-Range": f"bytes */{stat.size}",
+                    "Accept-Ranges": "bytes",
+                },
+            )
+        if parsed is not None:
+            start, end = parsed
+            status_code = 206
+    headers["Content-Length"] = str(max(0, end - start + 1))
+    if status_code == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{stat.size}"
+    stream = (
+        store.open(key, start=start, end=end)
+        if status_code == 206
+        else store.open(key)
+    )
+    return StreamingResponse(
+        stream,
+        status_code=status_code,
+        media_type=content_type,
+        headers=headers,
+    )
 
 router = APIRouter()
 
@@ -142,6 +235,7 @@ async def restore_note_revision(
 async def note_source_file(
     note_id: uuid.UUID,
     kb_id: uuid.UUID,
+    request: Request,
     x_note_token: str | None = Header(default=None, alias="X-Note-Token"),
     session: AsyncSession = Depends(get_session),
 ):
@@ -172,14 +266,13 @@ async def note_source_file(
                             filename=filename,
                             content_disposition_type="inline",
                         )
-                    return StreamingResponse(
-                        store.open(key),
-                        media_type=content_type,
-                        headers={
-                            "Content-Disposition": (
-                                f'inline; filename="{filename}"'
-                            )
-                        },
+                    return _object_stream_response(
+                        request,
+                        store,
+                        key,
+                        stat,
+                        filename=filename,
+                        content_type=content_type,
                     )
             else:
                 path = resolve_raw_path(source.raw_path)
@@ -218,10 +311,13 @@ async def note_source_file(
                     filename=attachment.filename,
                     content_disposition_type="inline",
                 )
-            return StreamingResponse(
-                store.open(key),
-                media_type=attachment.content_type or "application/octet-stream",
-                headers={"Content-Disposition": f'inline; filename="{attachment.filename}"'},
+            return _object_stream_response(
+                request,
+                store,
+                key,
+                stat,
+                filename=attachment.filename,
+                content_type=attachment.content_type or "application/octet-stream",
             )
     if media_url.startswith("/media/"):
         rel = media_url[len("/media/") :].lstrip("/")
@@ -241,10 +337,13 @@ async def note_source_file(
                     filename=filename,
                     content_disposition_type="inline",
                 )
-            return StreamingResponse(
-                store.open(key),
-                media_type=content_type,
-                headers={"Content-Disposition": f'inline; filename="{filename}"'},
+            return _object_stream_response(
+                request,
+                store,
+                key,
+                stat,
+                filename=filename,
+                content_type=content_type,
             )
     raise HTTPException(404, "原始文件不存在")
 

@@ -170,6 +170,8 @@ interface Msg {
   }
   /** 本轮 Agent 轨迹 ID；用于跳转运维页查看流转。 */
   traceId?: string
+  /** 用户主动停止生成：保留半截回答，可继续生成。 */
+  stopped?: boolean
 }
 
 interface SessionSummary {
@@ -245,6 +247,10 @@ const input = ref('')
 /** 去掉 @ token 后的正文：只有引用、没有问题时不允许发送。 */
 const inputBody = ref('')
 const streaming = ref(false)
+/** 发送防重入：ensureSession 等 await 期间也不能重复发送。 */
+const sendBusy = ref(false)
+/** 当前 SSE 请求的中止函数；停止生成时调用。 */
+let streamAbort: (() => void) | null = null
 /** 流式等待计时器：让「已等待 N 秒」实时跳动，避免看起来卡死。 */
 const nowTick = ref(Date.now())
 const scrollEl = ref<HTMLElement>()
@@ -477,6 +483,16 @@ watch(
   },
 )
 onUnmounted(() => {
+  // 离开页面时中止仍在进行的生成，并把半截回答按「已停止」落盘，
+  // 避免回来时只剩提问、回答整段消失。
+  const active = messages.value.find((m) => m.streaming)
+  if (active) {
+    active.streaming = false
+    active.stopped = true
+    active.finishedAt = Date.now()
+  }
+  streamAbort?.()
+  streamAbort = null
   stopTracePoll()
   stopRevealingApproval()
   window.clearInterval(streamTickTimer)
@@ -572,6 +588,7 @@ function applySession(detail: SessionDetail) {
         typeof raw.started_at === 'number' ? raw.started_at : undefined,
       finishedAt:
         typeof raw.finished_at === 'number' ? raw.finished_at : undefined,
+      stopped: raw.stopped === true ? true : undefined,
     }
   })
   // 历史消息同样只展示正文实际引用的来源；旧数据里的编号一并重排。
@@ -1202,6 +1219,7 @@ function sessionPayload() {
         trace_id: m.role === 'assistant' ? m.traceId : undefined,
         started_at: m.role === 'assistant' ? m.startedAt : undefined,
         finished_at: m.role === 'assistant' ? m.finishedAt : undefined,
+        stopped: m.role === 'assistant' ? m.stopped || undefined : undefined,
       })),
     scope: sessionScopePayload(),
     intent: intent.value,
@@ -1670,6 +1688,8 @@ function isActionExpired(action: PendingAction | null | undefined): boolean {
 interface StreamCitations {
   value: Citation[]
   received: boolean
+  /** 续写不重新检索：空的 citation 事件不应清掉原回答的引用。 */
+  preserve?: boolean
 }
 
 /** 应用一条 Agent SSE 事件；首轮提问与确认后恢复共用同一套处理。 */
@@ -1688,8 +1708,12 @@ function handleStreamEvent(assistant: Msg, event: SSEMessage, pendingCitations: 
     assistant.content += data?.text ?? ''
     scrollToBottom()
   } else if (event.event === 'citation') {
-    pendingCitations.value.splice(0, pendingCitations.value.length, ...(data?.citations ?? []))
-    pendingCitations.received = true
+    const incoming = data?.citations ?? []
+    // 续写模式不重新检索，后端会发送空引用；保留原回答的引用。
+    if (!(pendingCitations.preserve && !incoming.length)) {
+      pendingCitations.value.splice(0, pendingCitations.value.length, ...incoming)
+      pendingCitations.received = true
+    }
   } else if (event.event === 'notice') {
     const notice = String(data?.message || '').trim()
     if (notice) toast.info(notice)
@@ -1703,6 +1727,7 @@ function handleStreamEvent(assistant: Msg, event: SSEMessage, pendingCitations: 
     scrollToBottom()
     revealApproval(assistant.pendingAction.action_id)
   } else if (event.event === 'done') {
+    streamAbort = null
     finishSteps(assistant, 'done')
     assistant.streaming = false
     streaming.value = false
@@ -1728,6 +1753,7 @@ function handleStreamEvent(assistant: Msg, event: SSEMessage, pendingCitations: 
     scrollToBottom(true)
     void saveSessionNow()
   } else if (event.event === 'error') {
+    streamAbort = null
     finishSteps(assistant, 'error')
     if (assistant.actionState === 'approving') assistant.actionState = 'failed'
     assistant.content += `\n\n⚠️ ${data?.message ?? '出错了'}`
@@ -1738,6 +1764,7 @@ function handleStreamEvent(assistant: Msg, event: SSEMessage, pendingCitations: 
 }
 
 function handleStreamError(assistant: Msg, error: Error) {
+  streamAbort = null
   finishSteps(assistant, 'error')
   if (assistant.actionState === 'approving') assistant.actionState = 'failed'
   assistant.content += `\n\n⚠️ 连接失败：${error.message}`
@@ -1765,7 +1792,7 @@ function resolveAction(msg: Msg, approve: boolean) {
   autoScroll.value = true
   scrollToBottom(true)
   const pendingCitations: StreamCitations = { value: [], received: false }
-  openSSE(
+  streamAbort = openSSE(
     '/chat/stream',
     {
       messages: [{ role: 'user', content: approve ? '确认执行' : '取消执行' }],
@@ -1860,45 +1887,120 @@ function isSlowStream(msg: Msg): boolean {
 // ---------- 提问 ----------
 async function ask() {
   const text = input.value.trim()
-  if (!text || !inputBody.value.trim() || streaming.value) return
-  stopRevealingApproval()
-  closeMention()
-  closeCitationPane()
-  if (llmMissing.value) {
-    toast.error('尚未配置大模型，请先在「设置 → 模型」中完成配置')
-    return
+  if (!text || !inputBody.value.trim() || streaming.value || sendBusy.value) return
+  // 必须在第一个 await 之前占位：连续按回车 / 点击发送时，ensureSession 尚在
+  // 等待，后一次调用不能再次进入。
+  sendBusy.value = true
+  try {
+    stopRevealingApproval()
+    closeMention()
+    closeCitationPane()
+    if (llmMissing.value) {
+      toast.error('尚未配置大模型，请先在「设置 → 模型」中完成配置')
+      return
+    }
+    if (!validateScope()) return
+    if (!(await ensureSession())) return
+    resetComposer()
+    pushUser(text)
+    const payloadMessages = historyMessages()
+    const assistant = pushAssistant()
+    streaming.value = true
+    autoScroll.value = true
+    scrollToBottom(true)
+    // 先保存用户问题：即使页面中途关闭，历史里仍保留提问。
+    scheduleSave(0)
+
+    // 引用先暂存，等回答完成后再按正文实际引用过滤，避免先闪出 10 条。
+    const pendingCitations: StreamCitations = { value: [], received: false }
+
+    streamAbort = openSSE(
+      '/chat/stream',
+      {
+        messages: payloadMessages,
+        scope: requestScope(),
+        intent: intent.value,
+        llm_config_id: llmConfigId.value || null,
+        // Agent 规划与联网能力默认开启；联网仍由规划器按问题决定是否真的发起。
+        agent: true,
+        web_search: true,
+      },
+      {
+        onMessage: (msg) => handleStreamEvent(assistant, msg, pendingCitations),
+        onError: (e) => handleStreamError(assistant, e),
+      },
+    )
+  } finally {
+    sendBusy.value = false
   }
-  if (!validateScope()) return
-  if (!(await ensureSession())) return
-  resetComposer()
-  pushUser(text)
-  const payloadMessages = historyMessages()
-  const assistant = pushAssistant()
-  streaming.value = true
-  autoScroll.value = true
-  scrollToBottom(true)
-  // 先保存用户问题：即使页面中途关闭，历史里仍保留提问。
-  scheduleSave(0)
+}
 
-  // 引用先暂存，等回答完成后再按正文实际引用过滤，避免先闪出 10 条。
-  const pendingCitations: StreamCitations = { value: [], received: false }
+/** 停止当前生成：保留已生成内容，并允许之后继续。 */
+function stopGenerating() {
+  const msg = messages.value.find((m) => m.streaming)
+  if (!msg) return
+  streamAbort?.()
+  streamAbort = null
+  msg.streaming = false
+  msg.stopped = true
+  finishSteps(msg, 'done')
+  streaming.value = false
+  toast.info('已停止生成，可点击「继续生成」接着写')
+  void saveSessionNow()
+}
 
-  openSSE(
-    '/chat/stream',
-    {
-      messages: payloadMessages,
-      scope: requestScope(),
-      intent: intent.value,
-      llm_config_id: llmConfigId.value || null,
-      // Agent 规划与联网能力默认开启；联网仍由规划器按问题决定是否真的发起。
-      agent: true,
-      web_search: true,
-    },
-    {
-      onMessage: (msg) => handleStreamEvent(assistant, msg, pendingCitations),
-      onError: (e) => handleStreamError(assistant, e),
-    },
-  )
+/** 从被中断处继续生成，把新内容追加到同一条回答。 */
+async function continueGenerating(msg: Msg) {
+  if (streaming.value || sendBusy.value || !msg.stopped) return
+  if (!msg.content.trim()) return
+  sendBusy.value = true
+  try {
+    const index = messages.value.indexOf(msg)
+    const history = messages.value
+      .slice(0, index + 1)
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => ({ role: m.role, content: m.content }))
+    const payloadMessages = [
+      ...history,
+      {
+        role: 'user',
+        content:
+          '请从上面这条回答被中断的地方继续补全，只输出剩余内容，不要重复已写内容。',
+      },
+    ]
+    msg.stopped = false
+    msg.streaming = true
+    msg.startedAt = Date.now()
+    msg.finishedAt = undefined
+    msg.content = msg.content.replace(/\s+$/, '') + '\n\n'
+    streaming.value = true
+    autoScroll.value = true
+    scrollToBottom(true)
+    const pendingCitations: StreamCitations = {
+      value: [],
+      received: false,
+      preserve: true,
+    }
+    streamAbort = openSSE(
+      '/chat/stream',
+      {
+        messages: payloadMessages,
+        scope: requestScope(),
+        intent: intent.value,
+        llm_config_id: llmConfigId.value || null,
+        agent: false,
+        web_search: false,
+        continue_mode: true,
+      },
+      {
+        onMessage: (event) => handleStreamEvent(msg, event, pendingCitations),
+        onError: (error) => handleStreamError(msg, error),
+      },
+    )
+    void saveSessionNow()
+  } finally {
+    sendBusy.value = false
+  }
 }
 
 const suggestions = [
@@ -1919,7 +2021,11 @@ function suggest(q: { text: string }) {
 }
 
 const canSend = computed(
-  () => inputBody.value.trim().length > 0 && !streaming.value && !llmMissing.value,
+  () =>
+    inputBody.value.trim().length > 0 &&
+    !streaming.value &&
+    !sendBusy.value &&
+    !llmMissing.value,
 )
 
 // ---------- 引用跳转与定位 ----------
@@ -2938,6 +3044,9 @@ watch(
                     <span v-if="elapsedLabel(m)" class="shrink-0 text-slate-400">· {{ elapsedLabel(m) }}</span>
                   </span>
                   <span v-else-if="m.citations?.length">{{ m.citations.length }} 个引用来源</span>
+                  <span v-if="m.stopped && !m.streaming" class="shrink-0 text-amber-600">
+                    已停止生成
+                  </span>
                   <button
                     v-if="m.streaming && m.traceId"
                     type="button"
@@ -2947,6 +3056,16 @@ watch(
                   >
                     <KiwiIcon name="graph" :size="10" />
                     实时流转
+                  </button>
+                  <button
+                    v-if="m.streaming"
+                    type="button"
+                    class="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] text-rose-500 transition-colors hover:bg-rose-50"
+                    title="停止生成"
+                    @click="stopGenerating"
+                  >
+                    <KiwiIcon name="close" :size="10" />
+                    停止生成
                   </button>
                 </div>
 
@@ -3249,6 +3368,16 @@ watch(
                   >
                     <KiwiIcon name="copy" :size="11" />
                     复制
+                  </button>
+                  <button
+                    v-if="m.stopped"
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-kiwi-50 hover:text-kiwi-700"
+                    title="从停止处继续生成"
+                    @click="continueGenerating(m)"
+                  >
+                    <KiwiIcon name="refresh" :size="11" />
+                    继续生成
                   </button>
                   <button
                     v-if="m.traceId"

@@ -81,6 +81,8 @@ class ChatRequest(BaseModel):
     allow_write: bool | None = None
     # 全局 / 多库检索时，写操作固定落到这个知识库；单库检索可省略。
     write_kb_id: uuid.UUID | None = None
+    # 续写被中断的回答：跳过规划 / 检索，只把已有对话与半截回答交给模型续写。
+    continue_mode: bool = False
 
 
 class ChatEvent(BaseModel):

@@ -104,6 +104,9 @@ def _clean_messages(raw: list[dict] | None) -> list[dict]:
                 value = item.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     entry[key] = int(value)
+            # 用户手动停止的标记：刷新后仍可继续生成。
+            if item.get("stopped") is True:
+                entry["stopped"] = True
         out.append(entry)
     return out
 

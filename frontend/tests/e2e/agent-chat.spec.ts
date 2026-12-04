@@ -462,3 +462,104 @@ test.describe('Agent 流转实时刷新', () => {
     await expect(page).toHaveURL(/\/chat/)
   })
 })
+
+test.describe('问答发送幂等', () => {
+  test('会话创建期间连续按发送只发送一次', async ({ page }) => {
+    const sessionId = randomUUID()
+    const kbId = '33333333-3333-4333-8333-333333333333'
+    const detail = {
+      id: sessionId,
+      title: '新的问答',
+      scope: { scope: 'kb', kb_ids: [kbId], note_ids: [], folder_ids: [] },
+      intent: 'auto',
+      llm_config_id: null,
+      message_count: 1,
+      messages: [],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }
+
+    await page.route('**/api/kbs', async (route) => {
+      await route.fulfill({
+        json: [
+          {
+            id: kbId,
+            name: '发送幂等测试库',
+            slug: 'send-once',
+            description: '',
+            embedding_model: 'bge-m3',
+            llm_config_id: null,
+            pinned: false,
+            learning_enabled: false,
+            is_builtin: false,
+            builtin_key: null,
+            deleted_at: null,
+            sort_order: 0,
+            wiki_compile_interval_hours: 0,
+            wiki_compile_last_at: null,
+            wiki_compile_last_status: {},
+            todo_sync_interval_hours: 0,
+            todo_sync_last_at: null,
+            todo_open_count: 0,
+            todo_done_count: 0,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            source_count: 0,
+            wiki_count: 0,
+            note_count: 0,
+            onboarded: true,
+          },
+        ],
+      })
+    })
+    await page.route('**/api/llm/configs', async (route) => {
+      await route.fulfill({ json: [] })
+    })
+    await page.route('**/api/chat/sessions?*', async (route) => {
+      await route.fulfill({ json: { items: [] } })
+    })
+    await page.route('**/api/chat/sessions', async (route) => {
+      if (route.request().method() === 'POST') {
+        // 拉长会话创建时间，放大「第一次 await 尚未结束」的竞态窗口。
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        await route.fulfill({ status: 201, json: detail })
+        return
+      }
+      await route.fulfill({ json: { items: [] } })
+    })
+    await page.route(`**/api/chat/sessions/${sessionId}`, async (route) => {
+      await route.fulfill({ json: detail })
+    })
+
+    let streamCalls = 0
+    await page.route('**/api/chat/stream', async (route) => {
+      streamCalls += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sse([
+          ['trace', { trace_id: 'dedupe-trace' }],
+          ['chunk', { text: '收到。' }],
+          ['done', { ok: true }],
+        ]),
+      })
+    })
+
+    await page.addInitScript((id) => {
+      localStorage.setItem('kiwi.kb.edit', id as string)
+    }, kbId)
+    await page.goto('/chat', { waitUntil: 'networkidle' })
+
+    const input = page.locator('[aria-label="输入问题"]')
+    await expect(input).toBeVisible({ timeout: 30_000 })
+    await input.fill('你好')
+    await input.press('Enter')
+    await input.press('Enter')
+
+    await expect(page.locator('.chat-user-bubble')).toHaveCount(1, {
+      timeout: 10_000,
+    })
+    await expect(page.getByText('收到。')).toBeVisible({ timeout: 10_000 })
+    expect(streamCalls).toBe(1)
+  })
+})
