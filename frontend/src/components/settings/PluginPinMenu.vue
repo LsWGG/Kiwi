@@ -21,6 +21,23 @@ const pinnedCount = computed(
   () =>
     blocks.value.filter((block) => isPinned(props.plugin.key, block.type)).length,
 )
+/** 只有一个可置顶区块时直接切换，不再弹选择卡片。 */
+const onlyBlock = computed(() =>
+  blocks.value.length === 1 ? blocks.value[0] : null,
+)
+const directPinned = computed(() => {
+  const block = onlyBlock.value
+  return !!block && isPinned(props.plugin.key, block.type)
+})
+const onlyBusy = computed(() => {
+  const block = onlyBlock.value
+  return !!block && pinningKey.value === `${props.plugin.key}:${block.type}`
+})
+
+async function toggleOnly() {
+  const block = onlyBlock.value
+  if (block) await toggle(block)
+}
 
 async function toggle(block: PluginBlock) {
   try {
@@ -33,7 +50,29 @@ async function toggle(block: PluginBlock) {
 </script>
 
 <template>
-  <KiwiDropdown v-if="blocks.length" align="right" width="w-64">
+  <button
+    v-if="onlyBlock"
+    type="button"
+    class="kiwi-btn-ghost !px-2 !py-1.5"
+    :class="directPinned ? 'text-kiwi-600' : ''"
+    :disabled="(!plugin.enabled && !directPinned) || onlyBusy"
+    :title="
+      directPinned
+        ? '取消置顶浮窗'
+        : plugin.enabled
+          ? '置顶为全局浮窗（无需插入笔记）'
+          : '启用插件后可置顶'
+    "
+    @click="toggleOnly"
+  >
+    <KiwiIcon
+      :name="onlyBusy ? 'loader' : 'pin'"
+      :size="13"
+      :spin="onlyBusy"
+    />
+    <span class="text-[10.5px]">{{ directPinned ? '取消置顶' : '置顶' }}</span>
+  </button>
+  <KiwiDropdown v-else-if="blocks.length" align="right" width="w-64">
     <template #trigger="{ open }">
       <button
         type="button"

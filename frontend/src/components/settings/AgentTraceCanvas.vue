@@ -178,6 +178,20 @@ function makeEdge(
   }
 }
 
+interface TraceStage {
+  members: number[]
+  entry: string
+  exit: string
+  parallel: boolean
+}
+
+interface TraceHubSpec {
+  id: string
+  label: string
+  title: string
+  icon: string
+}
+
 const layout = computed(() => {
   const events = props.events
   if (!events.length) return { nodes: [], edges: [] }
@@ -189,6 +203,7 @@ const layout = computed(() => {
     .filter((index) => index >= 0)
   const nodeId = (index: number) => `trace-node-${index}`
   const logicalNodes = new Set<number>([requestIndex])
+  const hubs: TraceHubSpec[] = []
   const logicalEdges: Array<{
     id: string
     source: string
@@ -197,19 +212,6 @@ const layout = computed(() => {
   }> = []
   const addEdge = (id: string, source: string, target: string, dashed = false) => {
     logicalEdges.push({ id, source, target, dashed })
-  }
-
-  // 规划节点派生查询分支；查询分支会汇总到规划之后的检索组。
-  if (plannerIndex > 0 && queryIndexes.length) {
-    queryIndexes.forEach((index) => {
-      logicalNodes.add(index)
-      addEdge(
-        `edge-planner-query-${index}`,
-        nodeId(plannerIndex),
-        nodeId(index),
-        true,
-      )
-    })
   }
 
   // 主链按真实时间排序分组：understand 在 planner 之前，重叠事件为并行组。
@@ -239,54 +241,87 @@ const layout = computed(() => {
     }
   }
 
-  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
-    const current = groups[groupIndex]
-    current.forEach((index) => logicalNodes.add(index))
-    if (groupIndex === 0) {
-      current.forEach((index) => {
-        addEdge(
-          `edge-request-${index}`,
-          nodeId(requestIndex),
-          nodeId(index),
-        )
+  // 并行组统一走「并行 / 汇总」两个小连接点：组内节点只连连接点，
+  // 组与组之间只保留一条主链。避免 N×M 全连接把画布织成蜘蛛网。
+  const stages: TraceStage[] = []
+  groups.forEach((members, groupIndex) => {
+    members.forEach((index) => logicalNodes.add(index))
+    if (members.length > 1) {
+      const pre = `trace-hub-pre-${groupIndex}`
+      const post = `trace-hub-post-${groupIndex}`
+      hubs.push({
+        id: pre,
+        label: '并行',
+        title: `${members.length} 个并行步骤`,
+        icon: 'graph',
       })
-      continue
+      hubs.push({
+        id: post,
+        label: '汇总',
+        title: '并行步骤汇入下一阶段',
+        icon: 'layers',
+      })
+      members.forEach((index) => {
+        addEdge(`edge-hub-in-${groupIndex}-${index}`, pre, nodeId(index))
+        addEdge(`edge-hub-out-${groupIndex}-${index}`, nodeId(index), post)
+      })
+      stages.push({ members, entry: pre, exit: post, parallel: true })
+      return
     }
-    const previous = groups[groupIndex - 1]
-    const plannerInPrevious = previous.includes(plannerIndex)
-    const useQueries =
-      plannerInPrevious && plannerIndex > 0 && queryIndexes.length > 0
-    previous.forEach((parent) => {
-      current.forEach((target) => {
-        // 有查询分支时，规划节点通过查询分支汇入下一组，避免重复连线。
-        if (useQueries && parent === plannerIndex) return
-        addEdge(
-          `edge-main-${parent}-${target}`,
-          nodeId(parent),
-          nodeId(target),
-        )
-      })
+    stages.push({
+      members,
+      entry: nodeId(members[0]),
+      exit: nodeId(members[0]),
+      parallel: false,
     })
-    if (useQueries) {
-      queryIndexes.forEach((queryIndex) => {
-        current.forEach((target) => {
-          addEdge(
-            `edge-query-${queryIndex}-${target}`,
-            nodeId(queryIndex),
-            nodeId(target),
-          )
-        })
-      })
-    }
+  })
+
+  // 规划节点派生查询分支。只有规划独占一个阶段时才展开查询节点，
+  // 否则查询与阶段汇总会形成重复路径。
+  const plannerStageIndex = stages.findIndex((stage) =>
+    stage.members.includes(plannerIndex),
+  )
+  const showQueries =
+    plannerStageIndex >= 0 &&
+    !stages[plannerStageIndex].parallel &&
+    plannerIndex > 0 &&
+    queryIndexes.length > 0
+  if (showQueries) {
+    queryIndexes.forEach((index) => {
+      logicalNodes.add(index)
+      addEdge(
+        `edge-planner-query-${index}`,
+        nodeId(plannerIndex),
+        nodeId(index),
+        true,
+      )
+    })
   }
 
-  // 使用 dagre 做分层布局：规划后的多条查询会落在同一层并自动展开，
-  // 再汇入下一次模型调用；不再手写坐标，避免节点挤压 / 连线交叉。
+  stages.forEach((stage, index) => {
+    if (index === 0) {
+      addEdge('edge-request-entry', nodeId(requestIndex), stage.entry)
+      return
+    }
+    if (showQueries && index === plannerStageIndex + 1) {
+      queryIndexes.forEach((queryIndex) => {
+        addEdge(
+          `edge-query-${queryIndex}-${stage.entry}`,
+          nodeId(queryIndex),
+          stage.entry,
+        )
+      })
+      return
+    }
+    addEdge(`edge-stage-${index}`, stages[index - 1].exit, stage.entry)
+  })
+
+  // 分层布局：并行组通过连接点展开，主链只连连接点。
   const graph = new dagre.graphlib.Graph()
   graph.setGraph({
     rankdir: 'LR',
     nodesep: 22,
-    ranksep: 48,
+    ranksep: 42,
     marginx: 24,
     marginy: 24,
   })
@@ -294,12 +329,15 @@ const layout = computed(() => {
   for (const index of logicalNodes) {
     graph.setNode(nodeId(index), { width: 188, height: 96 })
   }
+  for (const hub of hubs) {
+    graph.setNode(hub.id, { width: 78, height: 30 })
+  }
   for (const edge of logicalEdges) {
     graph.setEdge(edge.source, edge.target)
   }
   dagre.layout(graph)
 
-  const nodes = [...logicalNodes].map((index) => {
+  const eventNodes = [...logicalNodes].map((index) => {
     const event = events[index]
     const meta = kindMeta(event.kind)
     const position = graph.node(nodeId(index))
@@ -331,14 +369,38 @@ const layout = computed(() => {
     }
   })
 
+  const hubNodes = hubs.map((hub) => {
+    const position = graph.node(hub.id)
+    return {
+      id: hub.id,
+      type: 'trace-hub',
+      position: {
+        x: Number(position?.x || 0) - 39,
+        y: Number(position?.y || 0) - 15,
+      },
+      draggable: false,
+      selectable: false,
+      data: {
+        hub: true,
+        label: hub.label,
+        title: hub.title,
+        icon: hub.icon,
+      },
+      style: { width: '78px' },
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+    }
+  })
+
   const edges = logicalEdges.map((edge) =>
     makeEdge(edge.id, edge.source, edge.target, edge.dashed),
   )
 
-  return { nodes, edges }
+  return { nodes: [...eventNodes, ...hubNodes], edges }
 })
 
 function onNodeClick({ node }: { node: any }) {
+  if (node?.data?.hub) return
   emit('select', Number(node?.data?.index ?? -1))
 }
 
@@ -435,6 +497,26 @@ function onNodesInitialized() {
               异常
             </span>
           </div>
+          <Handle
+            type="source"
+            :position="Position.Right"
+            class="!h-1.5 !w-1.5 !border-2 !border-white !bg-kiwi-400"
+          />
+        </div>
+      </template>
+
+      <template #node-trace-hub="nodeProps">
+        <div
+          class="relative flex h-[30px] w-full items-center justify-center gap-1 rounded-full border border-kiwi-200/70 bg-white/90 px-2 text-kiwi-700 shadow-sm backdrop-blur-sm"
+          :title="nodeProps.data.title"
+        >
+          <Handle
+            type="target"
+            :position="Position.Left"
+            class="!h-1.5 !w-1.5 !border-2 !border-white !bg-kiwi-400"
+          />
+          <KiwiIcon :name="nodeProps.data.icon" :size="10" />
+          <span class="text-[9.5px] font-medium">{{ nodeProps.data.label }}</span>
           <Handle
             type="source"
             :position="Position.Right"
