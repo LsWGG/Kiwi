@@ -7,7 +7,6 @@
  * 因此不是单纯的时间线列表。点击节点由父组件弹出输入 / 输出详情。
  */
 import { computed } from 'vue'
-import dagre from '@dagrejs/dagre'
 import {
   Handle,
   MarkerType,
@@ -39,6 +38,7 @@ const { fitView, zoomIn, zoomOut } = useVueFlow(flowId)
 
 const TRACE_KIND: Record<string, { label: string; tone: string; icon: string }> = {
   request: { label: '请求', tone: 'info', icon: 'chat' },
+  understand: { label: '理解', tone: 'info', icon: 'circle' },
   planner: { label: '规划', tone: 'info', icon: 'target' },
   query: { label: '查询', tone: 'info', icon: 'search' },
   embedding: { label: '向量', tone: 'info', icon: 'sparkle' },
@@ -162,8 +162,7 @@ function makeEdge(
     id,
     source,
     target,
-    type: 'smoothstep',
-    pathOptions: { borderRadius: 12 },
+    type: 'straight',
     style: {
       stroke: EDGE_COLOR,
       strokeWidth: 2,
@@ -178,19 +177,52 @@ function makeEdge(
   }
 }
 
-interface TraceStage {
-  members: number[]
-  entry: string
-  exit: string
-  parallel: boolean
+interface TracePhaseChild {
+  index: number
+  kind: string
+  label: string
+  icon: string
+  tone: string
+  name: string
+  preview: string
+  ms: number
+  tokens: number
+  ok: boolean
+  synthetic: boolean
 }
 
-interface TraceHubSpec {
-  id: string
+interface TracePhaseData {
+  phase: true
+  index: number
   label: string
-  title: string
+  meta: string
   icon: string
+  tone: string
+  children: TracePhaseChild[]
 }
+
+function phaseChild(
+  event: TraceCanvasEvent,
+  index: number,
+): TracePhaseChild {
+  const meta = kindMeta(event.kind)
+  return {
+    index,
+    kind: event.kind,
+    label: meta.label,
+    icon: meta.icon,
+    tone: meta.tone,
+    name: event.name,
+    preview: nodePreview(event),
+    ms: event.ms,
+    tokens: eventTokens(event),
+    ok: event.ok,
+    synthetic: Boolean(event.synthetic),
+  }
+}
+
+const PHASE_WIDTH = 272
+const PHASE_GAP = 72
 
 const layout = computed(() => {
   const events = props.events
@@ -201,20 +233,9 @@ const layout = computed(() => {
   const queryIndexes = events
     .map((event, index) => (isQuery(event) ? index : -1))
     .filter((index) => index >= 0)
-  const nodeId = (index: number) => `trace-node-${index}`
-  const logicalNodes = new Set<number>([requestIndex])
-  const hubs: TraceHubSpec[] = []
-  const logicalEdges: Array<{
-    id: string
-    source: string
-    target: string
-    dashed?: boolean
-  }> = []
-  const addEdge = (id: string, source: string, target: string, dashed = false) => {
-    logicalEdges.push({ id, source, target, dashed })
-  }
+  const phaseId = (index: number) => `trace-phase-${index}`
 
-  // 主链按真实时间排序分组：understand 在 planner 之前，重叠事件为并行组。
+  // 主链按真实时间分组：重叠事件属于同一个并行阶段。
   const mainIndexes = events
     .map((event, index) => ({ event, index }))
     .filter(({ index }) => index !== requestIndex && !isQuery(events[index]))
@@ -241,166 +262,100 @@ const layout = computed(() => {
     }
   }
 
-  // 并行组统一走「并行 / 汇总」两个小连接点：组内节点只连连接点，
-  // 组与组之间只保留一条主链。避免 N×M 全连接把画布织成蜘蛛网。
-  const stages: TraceStage[] = []
+  const phases: TracePhaseData[] = [
+    {
+      phase: true,
+      index: 0,
+      label: '请求',
+      meta: '用户消息',
+      icon: 'chat',
+      tone: 'info',
+      children: [phaseChild(events[requestIndex], requestIndex)],
+    },
+  ]
+
   groups.forEach((members, groupIndex) => {
-    members.forEach((index) => logicalNodes.add(index))
-    if (members.length > 1) {
-      const pre = `trace-hub-pre-${groupIndex}`
-      const post = `trace-hub-post-${groupIndex}`
-      hubs.push({
-        id: pre,
-        label: '并行',
-        title: `${members.length} 个并行步骤`,
-        icon: 'graph',
+    const children = members.map((index) => phaseChild(events[index], index))
+    let label = ''
+    let icon = ''
+    let tone = 'muted'
+    let meta = ''
+    const hasPlanner = members.includes(plannerIndex)
+    if (hasPlanner && queryIndexes.length) {
+      queryIndexes.forEach((index) => {
+        children.push(phaseChild(events[index], index))
       })
-      hubs.push({
-        id: post,
-        label: '汇总',
-        title: '并行步骤汇入下一阶段',
-        icon: 'layers',
-      })
-      members.forEach((index) => {
-        addEdge(`edge-hub-in-${groupIndex}-${index}`, pre, nodeId(index))
-        addEdge(`edge-hub-out-${groupIndex}-${index}`, nodeId(index), post)
-      })
-      stages.push({ members, entry: pre, exit: post, parallel: true })
-      return
-    }
-    stages.push({
-      members,
-      entry: nodeId(members[0]),
-      exit: nodeId(members[0]),
-      parallel: false,
-    })
-  })
-
-  // 规划节点派生查询分支。只有规划独占一个阶段时才展开查询节点，
-  // 否则查询与阶段汇总会形成重复路径。
-  const plannerStageIndex = stages.findIndex((stage) =>
-    stage.members.includes(plannerIndex),
-  )
-  const showQueries =
-    plannerStageIndex >= 0 &&
-    !stages[plannerStageIndex].parallel &&
-    plannerIndex > 0 &&
-    queryIndexes.length > 0
-  if (showQueries) {
-    queryIndexes.forEach((index) => {
-      logicalNodes.add(index)
-      addEdge(
-        `edge-planner-query-${index}`,
-        nodeId(plannerIndex),
-        nodeId(index),
-        true,
+      label = '规划'
+      icon = 'target'
+      tone = 'info'
+      meta = `${queryIndexes.length} 条查询`
+    } else if (members.length > 1) {
+      const retrieval = members.every((index) =>
+        ['tool', 'embedding', 'query'].includes(events[index].kind),
       )
-    })
-  }
-
-  stages.forEach((stage, index) => {
-    if (index === 0) {
-      addEdge('edge-request-entry', nodeId(requestIndex), stage.entry)
-      return
-    }
-    if (showQueries && index === plannerStageIndex + 1) {
-      queryIndexes.forEach((queryIndex) => {
-        addEdge(
-          `edge-query-${queryIndex}-${stage.entry}`,
-          nodeId(queryIndex),
-          stage.entry,
+      if (retrieval) {
+        const preparing = members.some(
+          (index) =>
+            events[index].kind === 'embedding' ||
+            /索引|向量化/.test(events[index].name),
         )
-      })
-      return
+        const finding = members.some((index) =>
+          /检索|wiki/i.test(events[index].name),
+        )
+        label = preparing && !finding
+          ? '检索准备'
+          : finding && !preparing
+            ? '检索资料'
+            : '检索'
+        icon = preparing && !finding ? 'layers' : 'search'
+      } else {
+        label = '并行步骤'
+        icon = 'layers'
+      }
+      tone = 'info'
+      meta = `${members.length} 个并行步骤`
+    } else {
+      const metaOfKind = kindMeta(events[members[0]].kind)
+      label = metaOfKind.label
+      icon = metaOfKind.icon
+      tone = metaOfKind.tone
     }
-    addEdge(`edge-stage-${index}`, stages[index - 1].exit, stage.entry)
+    phases.push({
+      phase: true,
+      index: groupIndex + 1,
+      label,
+      meta,
+      icon,
+      tone,
+      children,
+    })
   })
 
-  // 分层布局：并行组通过连接点展开，主链只连连接点。
-  const graph = new dagre.graphlib.Graph()
-  graph.setGraph({
-    rankdir: 'LR',
-    nodesep: 22,
-    ranksep: 42,
-    marginx: 24,
-    marginy: 24,
-  })
-  graph.setDefaultEdgeLabel(() => ({}))
-  for (const index of logicalNodes) {
-    graph.setNode(nodeId(index), { width: 188, height: 96 })
-  }
-  for (const hub of hubs) {
-    graph.setNode(hub.id, { width: 78, height: 30 })
-  }
-  for (const edge of logicalEdges) {
-    graph.setEdge(edge.source, edge.target)
-  }
-  dagre.layout(graph)
+  const nodes = phases.map((phase, index) => ({
+    id: phaseId(index),
+    type: 'trace-phase',
+    position: {
+      x: index * (PHASE_WIDTH + PHASE_GAP),
+      y: 0,
+    },
+    draggable: true,
+    selectable: false,
+    data: phase,
+    style: { width: `${PHASE_WIDTH}px` },
+    sourcePosition: Position.Right,
+    targetPosition: Position.Left,
+  }))
 
-  const eventNodes = [...logicalNodes].map((index) => {
-    const event = events[index]
-    const meta = kindMeta(event.kind)
-    const position = graph.node(nodeId(index))
-    return {
-      id: nodeId(index),
-      type: 'trace',
-      position: {
-        x: Number(position?.x || 0) - 94,
-        y: Number(position?.y || 0) - 48,
-      },
-      draggable: true,
-      selectable: false,
-      data: {
-        index,
-        kind: event.kind,
-        label: meta.label,
-        icon: meta.icon,
-        tone: meta.tone,
-        name: event.name,
-        preview: nodePreview(event),
-        ms: event.ms,
-        tokens: eventTokens(event),
-        ok: event.ok,
-        synthetic: Boolean(event.synthetic),
-      },
-      style: { width: '188px' },
-      sourcePosition: Position.Right,
-      targetPosition: Position.Left,
-    }
-  })
-
-  const hubNodes = hubs.map((hub) => {
-    const position = graph.node(hub.id)
-    return {
-      id: hub.id,
-      type: 'trace-hub',
-      position: {
-        x: Number(position?.x || 0) - 39,
-        y: Number(position?.y || 0) - 15,
-      },
-      draggable: false,
-      selectable: false,
-      data: {
-        hub: true,
-        label: hub.label,
-        title: hub.title,
-        icon: hub.icon,
-      },
-      style: { width: '78px' },
-      sourcePosition: Position.Right,
-      targetPosition: Position.Left,
-    }
-  })
-
-  const edges = logicalEdges.map((edge) =>
-    makeEdge(edge.id, edge.source, edge.target, edge.dashed),
+  const edges = phases.slice(1).map((_, index) =>
+    makeEdge(`edge-phase-${index}`, phaseId(index), phaseId(index + 1)),
   )
 
-  return { nodes: [...eventNodes, ...hubNodes], edges }
+  return { nodes, edges }
 })
 
 function onNodeClick({ node }: { node: any }) {
-  if (node?.data?.hub) return
+  // 阶段节点只是容器，具体事件由阶段内的子卡片触发选择。
+  if (node?.data?.phase) return
   emit('select', Number(node?.data?.index ?? -1))
 }
 
@@ -437,21 +392,18 @@ function onNodesInitialized() {
       @node-click="onNodeClick"
       @nodes-initialized="onNodesInitialized"
     >
-      <template #node-trace="nodeProps">
+      <template #node-trace-phase="nodeProps">
         <div
-          class="flex h-24 w-full cursor-pointer flex-col rounded-xl border px-3 py-2 shadow-sm transition-all"
-          :class="
-            props.selectedIndex === nodeProps.data.index
-              ? 'border-kiwi-300 bg-kiwi-50/90 ring-2 ring-kiwi-100'
-              : 'border-slate-200/80 bg-white/90 hover:-translate-y-0.5 hover:shadow-md'
-          "
+          class="relative w-full cursor-grab rounded-2xl border border-slate-200/70 bg-white/55 p-2.5 shadow-sm backdrop-blur-sm"
+          :style="{ borderColor: toneColor(nodeProps.data.tone, 0.26) }"
         >
           <Handle
             type="target"
             :position="Position.Left"
+            style="top: 30px"
             class="!h-1.5 !w-1.5 !border-2 !border-white !bg-kiwi-400"
           />
-          <div class="flex items-center gap-1.5">
+          <div class="mb-2 flex items-center gap-2 px-0.5">
             <span
               class="grid h-6 w-6 shrink-0 place-items-center rounded-lg"
               :style="{
@@ -461,65 +413,81 @@ function onNodesInitialized() {
             >
               <KiwiIcon :name="nodeProps.data.icon" :size="12" />
             </span>
-            <span class="shrink-0 text-[11px] font-medium text-slate-700">
-              {{ nodeProps.data.label }}
-            </span>
-            <span class="min-w-0 truncate text-[9.5px] text-slate-400">
-              {{ nodeProps.data.name }}
-            </span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="text-[11.5px] font-semibold text-slate-700">
+                  {{ nodeProps.data.label }}
+                </span>
+                <span class="rounded-full bg-slate-100/70 px-1.5 py-0.5 font-mono text-[8px] tabular-nums text-slate-400">
+                  {{ String(nodeProps.data.index + 1).padStart(2, '0') }}
+                </span>
+              </div>
+              <p v-if="nodeProps.data.meta" class="text-[9px] text-slate-400">
+                {{ nodeProps.data.meta }}
+              </p>
+            </div>
             <span
-              v-if="!nodeProps.data.synthetic || nodeProps.data.ms"
-              class="ml-auto shrink-0 font-mono text-[8.5px]"
-              :style="nodeProps.data.ok ? undefined : { color: toneColor('danger') }"
+              v-if="nodeProps.data.children.length > 1"
+              class="shrink-0 text-[8.5px] tabular-nums text-slate-400"
             >
-              {{ formatShortMs(Number(nodeProps.data.ms || 0)) }}
+              {{ nodeProps.data.children.length }} 步
             </span>
           </div>
-          <p
-            v-if="nodeProps.data.preview"
-            class="mt-1 line-clamp-2 text-[9.5px] leading-relaxed text-slate-500"
-          >
-            {{ nodeProps.data.preview }}
-          </p>
-          <div
-            v-if="
-              nodeProps.data.tokens ||
-              (nodeProps.data.synthetic && nodeProps.data.kind === 'query') ||
-              !nodeProps.data.ok
-            "
-            class="mt-auto flex items-center gap-1.5 text-[8.5px] text-slate-400"
-          >
-            <span v-if="nodeProps.data.tokens">
-              {{ nodeProps.data.tokens }} tokens
-            </span>
-            <span v-if="nodeProps.data.synthetic && nodeProps.data.kind === 'query'">查询分支</span>
-            <span v-if="!nodeProps.data.ok" :style="{ color: toneColor('danger') }">
-              异常
-            </span>
-          </div>
-          <Handle
-            type="source"
-            :position="Position.Right"
-            class="!h-1.5 !w-1.5 !border-2 !border-white !bg-kiwi-400"
-          />
-        </div>
-      </template>
 
-      <template #node-trace-hub="nodeProps">
-        <div
-          class="relative flex h-[30px] w-full items-center justify-center gap-1 rounded-full border border-kiwi-200/70 bg-white/90 px-2 text-kiwi-700 shadow-sm backdrop-blur-sm"
-          :title="nodeProps.data.title"
-        >
-          <Handle
-            type="target"
-            :position="Position.Left"
-            class="!h-1.5 !w-1.5 !border-2 !border-white !bg-kiwi-400"
-          />
-          <KiwiIcon :name="nodeProps.data.icon" :size="10" />
-          <span class="text-[9.5px] font-medium">{{ nodeProps.data.label }}</span>
+          <div class="space-y-1.5">
+            <button
+              v-for="child in nodeProps.data.children"
+              :key="child.index"
+              type="button"
+              class="nodrag flex h-[78px] w-full flex-col rounded-xl border px-2.5 py-1.5 text-left transition-colors"
+              :class="
+                props.selectedIndex === child.index
+                  ? 'border-kiwi-300 bg-kiwi-50/90 ring-2 ring-kiwi-100'
+                  : 'border-slate-200/80 bg-white/90 hover:border-kiwi-200/80 hover:bg-white'
+              "
+              @click.stop="emit('select', child.index)"
+            >
+              <div class="flex items-center gap-1.5">
+                <span
+                  class="grid h-5 w-5 shrink-0 place-items-center rounded-md"
+                  :style="{
+                    backgroundColor: toneColor(child.tone, 0.13),
+                    color: toneColor(child.tone),
+                  }"
+                >
+                  <KiwiIcon :name="child.icon" :size="10" />
+                </span>
+                <span
+                  v-if="nodeProps.data.children.length > 1"
+                  class="shrink-0 text-[10px] font-medium text-slate-700"
+                >
+                  {{ child.label }}
+                </span>
+                <span class="min-w-0 flex-1 truncate text-[9px] text-slate-400">
+                  {{ child.name }}
+                </span>
+                <span
+                  class="shrink-0 font-mono text-[8.5px] text-slate-400"
+                  :style="child.ok ? undefined : { color: toneColor('danger') }"
+                >
+                  {{ formatShortMs(Number(child.ms || 0)) }}
+                </span>
+              </div>
+              <p class="mt-1 line-clamp-2 text-[9px] leading-relaxed text-slate-500">
+                {{ child.preview || '—' }}
+              </p>
+              <div class="mt-auto flex items-center gap-1.5 text-[8px] text-slate-400">
+                <span v-if="child.tokens">{{ child.tokens }} tokens</span>
+                <span v-if="child.synthetic && child.kind === 'query'">查询分支</span>
+                <span v-if="!child.ok" :style="{ color: toneColor('danger') }">异常</span>
+              </div>
+            </button>
+          </div>
+
           <Handle
             type="source"
             :position="Position.Right"
+            style="top: 30px"
             class="!h-1.5 !w-1.5 !border-2 !border-white !bg-kiwi-400"
           />
         </div>
