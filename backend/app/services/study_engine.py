@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
     ExamTemplate,
     KnowledgeBase,
+    LLMConfig,
     LearningTopic,
     MockExam,
     StudyAttempt,
@@ -68,7 +69,7 @@ from app.services.fsrs import (
     fsrs_schedule,
     rating_for_ratio,
 )
-from app.services.llm_factory import LLMFactory
+from app.services.llm_factory import LLMCrypto, LLMFactory
 from app.services.web_research import maybe_research_question
 from app.services.wiki_compiler import _parse_llm_json, _resolve_llm_config
 
@@ -326,31 +327,81 @@ async def chat_json(
     temperature: float = 0.3,
     timeout: float = 150.0,
 ) -> dict:
-    """调用默认 LLM 并解析 JSON 对象（错误显式抛出，由上层重试/降级）。"""
-    from openai import APIError
+    """调用默认 LLM 并解析 JSON 对象；默认模型失败时尝试备用模型。"""
+    cfg, client = await resolve_study_client(db, kb)
+    candidates: list[tuple[Any, str]] = [(client, cfg.model_name)]
+    candidates.extend(await study_fallback_models(db, kb, cfg))
+    last_error: Exception | None = None
+    for candidate_client, model_name in candidates:
+        try:
+            resp = await candidate_client.chat.completions.create(
+                model=model_name,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                response_format={"type": "json_object"},
+                temperature=temperature,
+                timeout=timeout,
+            )
+            raw = resp.choices[0].message.content or ""
+            return _parse_llm_json(raw)
+        except Exception as e:  # 网络 / 503 / JSON 解析失败都尝试下一个模型
+            last_error = e
+            continue
+    raise StudyEngineError(f"LLM 调用失败：{last_error}")
 
-    cfg, api_key = await _resolve_llm_config(db, kb)
+
+async def resolve_study_client(db: AsyncSession, kb: KnowledgeBase):
+    """解析知识库 / 默认 LLM 并返回 (cfg, client)，供学习冷启动的 agent loop 使用。"""
+    try:
+        cfg, api_key = await _resolve_llm_config(db, kb)
+    except Exception as e:  # noqa: BLE001
+        raise StudyEngineError(str(e)) from e
     client = _llm_factory.get_client(cfg.base_url, api_key or None, cfg.model_name)
-    try:
-        resp = await client.chat.completions.create(
-            model=cfg.model_name,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-            response_format={"type": "json_object"},
-            temperature=temperature,
-            timeout=timeout,
+    return cfg, client
+
+
+async def study_fallback_models(
+    db: AsyncSession, kb: KnowledgeBase, primary
+) -> list[tuple[Any, str]]:
+    """默认模型失败时的备用模型；知识库显式绑定模型时不切换。"""
+    if kb.llm_config_id:
+        return []
+    rows = (
+        (
+            await db.execute(
+                select(LLMConfig)
+                .where(LLMConfig.id != primary.id)
+                .order_by(LLMConfig.is_default.desc(), LLMConfig.created_at)
+            )
         )
-    except APIError as e:
-        raise StudyEngineError(f"LLM 调用失败：{e}") from e
-    except Exception as e:  # 本地推理服务可能抛连接错误
-        raise StudyEngineError(f"LLM 调用失败：{e}") from e
-    raw = resp.choices[0].message.content or ""
-    try:
-        return _parse_llm_json(raw)
-    except Exception as e:
-        raise StudyEngineError("LLM 返回内容不是合法 JSON。") from e
+        .scalars()
+        .all()
+    )
+    result: list[tuple[Any, str]] = []
+    for other in rows:
+        if not other.model_name:
+            continue
+        try:
+            api_key = (
+                LLMCrypto.decrypt(other.encrypted_api_key)
+                if other.encrypted_api_key
+                else "ollama"
+            )
+            result.append(
+                (
+                    _llm_factory.get_client(
+                        other.base_url, api_key, other.model_name
+                    ),
+                    other.model_name,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "备用模型配置不可用：%s", other.name or other.id, exc_info=True
+            )
+    return result
 
 
 # ---------- 页面 / 知识点选择 ----------
@@ -611,12 +662,122 @@ def _type_schedule(template: ExamTemplate | None) -> list[str]:
     return schedule[: max(12, len(seen))]
 
 
+DEFAULT_FINAL_STAGE_DAYS = 60
+DEFAULT_DEFERRED_TYPES = {"essay"}
+
+
+def profile_strategy(profile: StudyProfile | None) -> dict:
+    if profile is None:
+        return {}
+    raw = (profile.profile_json or {}).get("strategy")
+    return raw if isinstance(raw, dict) else {}
+
+
+def strategy_deferred_types(strategy: dict, template_types: list[str]) -> set[str]:
+    if "defer_types" in strategy and isinstance(strategy.get("defer_types"), list):
+        return {
+            str(item)
+            for item in strategy.get("defer_types") or []
+            if str(item) in QUESTION_TYPE_LABELS
+        }
+    return set(DEFAULT_DEFERRED_TYPES & set(template_types))
+
+
+def strategy_start_days(strategy: dict) -> int | None:
+    try:
+        value = int(strategy.get("start_days_before_exam"))
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _days_to_target(profile: StudyProfile | None, today: date | None = None) -> int | None:
+    if profile is None or profile.target_date is None:
+        return None
+    base = today or datetime.now(timezone.utc).date()
+    return (profile.target_date - base).days
+
+
+def deferred_types_ready(
+    profile: StudyProfile | None,
+    coverage: float,
+    today: date | None = None,
+) -> bool:
+    """阶段递进：默认论文类综合题放到最后 60 天或掌握度 ≥70% 后。"""
+    strategy = profile_strategy(profile)
+    days = _days_to_target(profile, today)
+    explicit_days = strategy_start_days(strategy)
+    if explicit_days is not None:
+        if days is not None:
+            return days <= explicit_days
+        return coverage >= MASTERY_THRESHOLD
+    if days is not None and days <= DEFAULT_FINAL_STAGE_DAYS:
+        return True
+    return coverage >= MASTERY_THRESHOLD
+
+
+async def mastery_coverage(
+    db: AsyncSession, kb_id: uuid.UUID, profile: StudyProfile | None
+) -> float:
+    if profile is None:
+        return 0.0
+    mastery = profile.mastery or {}
+    total = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(LearningTopic)
+                .where(LearningTopic.kb_id == kb_id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    if total <= 0:
+        total = len(mastery)
+    if total <= 0:
+        return 0.0
+    mastered = sum(
+        1 for value in mastery.values() if float(value or 0) >= MASTERY_THRESHOLD
+    )
+    return min(1.0, mastered / total)
+
+
+def allowed_question_types(
+    profile: StudyProfile | None,
+    template: ExamTemplate | None,
+    coverage: float = 0.0,
+    today: date | None = None,
+) -> list[str]:
+    template_types = [
+        str(item.get("type"))
+        for item in _template_types(template)
+        if item.get("type") in QUESTION_TYPE_LABELS
+    ]
+    if not template_types:
+        template_types = list(DEFAULT_TYPE_SCHEDULE)
+    strategy = profile_strategy(profile)
+    deferred = strategy_deferred_types(strategy, template_types)
+    if not deferred or deferred_types_ready(profile, coverage, today):
+        return template_types
+    allowed = [item for item in template_types if item not in deferred]
+    return allowed or template_types
+
+
 def pick_question_type(
-    template: ExamTemplate | None, answered_count: int, requested: str | None = None
+    template: ExamTemplate | None,
+    answered_count: int,
+    requested: str | None = None,
+    allowed: list[str] | None = None,
 ) -> str:
+    # 用户在界面显式选择题型时始终尊重；自动轮换受阶段策略约束。
     if requested in QUESTION_TYPE_LABELS:
         return requested
     schedule = _type_schedule(template)
+    if allowed:
+        allowed_set = set(allowed)
+        filtered = [item for item in schedule if item in allowed_set]
+        if filtered:
+            schedule = filtered
     return schedule[answered_count % len(schedule)]
 
 
@@ -1132,6 +1293,8 @@ async def generate_drill_question(
                 )
 
         template = await _get_template_for_profile(db, profile)
+        coverage = await mastery_coverage(db, kb_id, profile)
+        allowed = allowed_question_types(profile, template, coverage)
         attempts_count = int(
             (
                 await db.execute(
@@ -1140,7 +1303,7 @@ async def generate_drill_question(
             ).scalar_one()
             or 0
         )
-        qtype = pick_question_type(template, attempts_count, question_type)
+        qtype = pick_question_type(template, attempts_count, question_type, allowed)
         difficulty = await _difficulty_for_page(db, profile, page)
         q = await _generate_question(db, kb, profile, page, qtype, difficulty)
         await db.commit()
@@ -1172,6 +1335,8 @@ async def generate_drill_question_for_session(
         used = set(previous_fingerprints or [])
         stems = [s for s in (used_stems or []) if s]
         template = await _get_template_for_profile(db, profile)
+        coverage = await mastery_coverage(db, kb_id, profile)
+        allowed = allowed_question_types(profile, template, coverage)
         answered = int(
             (
                 await db.execute(
@@ -1182,7 +1347,7 @@ async def generate_drill_question_for_session(
             ).scalar_one()
             or 0
         )
-        qtype = pick_question_type(template, answered, question_type)
+        qtype = pick_question_type(template, answered, question_type, allowed)
         page = await _pick_topic_page(
             db, kb_id, profile, mode=mode, topic_slug=session.topic_slug
         )
@@ -1204,8 +1369,11 @@ async def generate_drill_question_for_session(
             if alt is not None:
                 candidates.append(alt)
 
-        # 优先按当前题型出题；同页缓存题目耗尽时轮换题型/难度
-        type_cycle = [qtype] + [t for t in _type_schedule(template) if t != qtype][:3]
+        # 优先按当前题型出题；同页缓存题目耗尽时只在允许的题型内轮换
+        cycle_pool = [item for item in _type_schedule(template) if item in set(allowed)]
+        if not cycle_pool:
+            cycle_pool = _type_schedule(template)
+        type_cycle = [qtype] + [item for item in cycle_pool if item != qtype][:3]
         for candidate in candidates:
             difficulty = await _difficulty_for_page(db, profile, candidate)
             for candidate_type in type_cycle:
@@ -2205,6 +2373,23 @@ async def get_study_plan(db: AsyncSession, kb_id: uuid.UUID) -> StudyPlanOut:
     else:
         phase = "initial"
 
+    template = await _get_template_for_profile(db, profile)
+    template_types = [
+        str(item.get("type"))
+        for item in _template_types(template)
+        if item.get("type") in QUESTION_TYPE_LABELS
+    ]
+    strategy = profile_strategy(profile)
+    deferred_types = sorted(strategy_deferred_types(strategy, template_types))
+    deferred_ready = deferred_types_ready(profile, coverage, today)
+    deferred_active = bool(deferred_types) and not deferred_ready
+    strategy_start = strategy_start_days(strategy) or (
+        DEFAULT_FINAL_STAGE_DAYS if deferred_types else None
+    )
+    deferred_labels = "、".join(
+        QUESTION_TYPE_LABELS.get(item, item) for item in deferred_types
+    )
+
     if profile.preferred_mode == "mock":
         suggested = "mock"
         rationale = "你已手动选择以仿真考试为主，计划按整卷训练节奏安排，并在报告中提示薄弱点。"
@@ -2343,6 +2528,15 @@ async def get_study_plan(db: AsyncSession, kb_id: uuid.UUID) -> StudyPlanOut:
             f" 最近 {len(exam_rates)} 次仿真平均得分率 {avg_rate:.0%}"
             f"（最近一次 {exam_rates[0]:.0%}{passed_note}{trend_note}）。"
         )
+    if deferred_types:
+        if deferred_active:
+            if profile.target_date is not None and strategy_start:
+                start_desc = f"考前 {strategy_start} 天再开始"
+            else:
+                start_desc = f"知识覆盖达到 {MASTERY_THRESHOLD:.0%} 后再开始"
+            rationale += f" 当前阶段暂不安排{deferred_labels}，计划{start_desc}。"
+        else:
+            rationale += f" 已进入{deferred_labels}阶段。"
     if days_to_target is not None:
         rationale += f" 距目标日期还有 {max(0, days_to_target)} 天。"
 
@@ -2359,6 +2553,14 @@ async def get_study_plan(db: AsyncSession, kb_id: uuid.UUID) -> StudyPlanOut:
         "streak_days": streak_days,
         "due_count": due_count,
         "exam_history": exam_history,
+        "strategy": {
+            "defer_types": deferred_types,
+            "start_days_before_exam": strategy_start
+            if profile.target_date is not None
+            else None,
+            "deferred_active": deferred_active,
+            "coverage_threshold": MASTERY_THRESHOLD,
+        },
         "manual": manual,
     }
     if plan is None:

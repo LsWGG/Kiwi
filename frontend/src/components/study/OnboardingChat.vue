@@ -39,6 +39,15 @@ const MODE_LABEL: Record<string, string> = {
   drill: '渐进训练',
   mock: '仿真考试',
 }
+const TYPE_LABEL: Record<string, string> = {
+  essay: '论文',
+  case_analysis: '案例分析',
+  short_answer: '简答题',
+  single_choice: '单选题',
+  multiple_choice: '多选题',
+  true_false: '判断题',
+  fill_blank: '填空题',
+}
 
 const draftChips = computed(() => {
   const d = draft.value as Record<string, any>
@@ -50,6 +59,16 @@ const draftChips = computed(() => {
   if (d.preferred_mode) chips.push({ key: 'mode', text: MODE_LABEL[d.preferred_mode] || d.preferred_mode })
   for (const t of d.weak_areas || []) chips.push({ key: `weak:${t}`, text: `薄弱：${t}` })
   for (const t of d.topics_focus || []) chips.push({ key: `focus:${t}`, text: `关注：${t}` })
+  const strategy = d.strategy as Record<string, any> | undefined
+  const deferred = Array.isArray(strategy?.defer_types) ? strategy!.defer_types : []
+  if (deferred.length) {
+    const labels = deferred.map((x: string) => TYPE_LABEL[x] || x).join('、')
+    const days = Number(strategy?.start_days_before_exam) || 0
+    chips.push({
+      key: 'strategy',
+      text: days ? `${labels}：考前 ${days} 天开始` : `${labels}：最后阶段再练`,
+    })
+  }
   return chips
 })
 
@@ -137,6 +156,10 @@ async function finish(quick = false) {
           target_date: d.target_date || null,
           exam_template_id: d.exam_template_id || null,
           onboarded: true,
+          profile_json:
+            d.strategy && typeof d.strategy === 'object'
+              ? { strategy: d.strategy }
+              : {},
         }
     await study.completeOnboarding(
       payload as any,

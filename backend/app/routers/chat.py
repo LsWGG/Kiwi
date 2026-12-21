@@ -274,6 +274,61 @@ async def resolve_llm(
     return cfg, api_key
 
 
+async def _fallback_llm_models(
+    session: AsyncSession,
+    data: ChatRequest,
+    kb_id: uuid.UUID | None,
+    primary: LLMConfig,
+) -> list[tuple[Any, str]]:
+    """默认模型失败时的备用模型：仅当本轮没有显式选择模型 / 知识库绑定模型时启用。"""
+    if data.llm_config_id or (data.model_override or "").strip():
+        return []
+    if session is None:
+        return []
+    try:
+        if kb_id is not None:
+            kb = await session.get(KnowledgeBase, kb_id)
+            if kb is not None and kb.llm_config_id:
+                return []
+        rows = (
+            (
+                await session.execute(
+                    select(LLMConfig)
+                    .where(LLMConfig.id != primary.id)
+                    .order_by(LLMConfig.is_default.desc(), LLMConfig.created_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    except Exception:  # noqa: BLE001 —— 查询失败时只用主模型，不影响正常问答
+        logger.warning("解析备用模型失败，仅使用默认模型", exc_info=True)
+        return []
+    result: list[tuple[Any, str]] = []
+    for other in rows:
+        if not other.model_name:
+            continue
+        try:
+            api_key = (
+                LLMCrypto.decrypt(other.encrypted_api_key)
+                if other.encrypted_api_key
+                else "ollama"
+            )
+            result.append(
+                (
+                    llm_factory.get_client(
+                        other.base_url, api_key, other.model_name
+                    ),
+                    other.model_name,
+                )
+            )
+        except Exception:  # noqa: BLE001 —— 备用配置损坏时跳过
+            logger.warning(
+                "备用模型配置不可用：%s", other.name or other.id, exc_info=True
+            )
+    return result
+
+
 async def _kb_names(session: AsyncSession, kb_ids: list[uuid.UUID]) -> dict[str, str]:
     if not kb_ids:
         return {}
@@ -393,6 +448,8 @@ class _PreparedChat:
     planner_input: dict = field(default_factory=dict)
     planner_output: dict = field(default_factory=dict)
     trace: agent_trace.AgentTrace | None = None
+    # 主模型不可用时的备用模型（client, model_name）。
+    fallback_models: list[tuple[Any, str]] = field(default_factory=list)
 
 
 async def _prepare_chat(
@@ -428,6 +485,7 @@ async def _prepare_chat(
     model_name = (data.model_override or "").strip() or cfg.model_name
     client = llm_factory.get_client(cfg.base_url, api_key or None, model_name)
     trace.model = model_name
+    fallback_models = await _fallback_llm_models(session, data, bound_kb_id, cfg)
 
     if data.continue_mode:
         # 续写：不重新规划 / 检索，也不展示引用，只要求模型接着半截回答写。
@@ -456,6 +514,7 @@ async def _prepare_chat(
             kb_ids=kb_ids,
             kb_id=bound_kb_id,
             trace=trace,
+            fallback_models=fallback_models,
         )
 
     # 规划检索路径：时间窗口、知识库查询、是否联网。规则解析先跑；
@@ -1164,6 +1223,7 @@ async def _prepare_chat(
         planner_input=planner_input,
         planner_output=planner_output,
         trace=trace,
+        fallback_models=fallback_models,
     )
 
 
@@ -1435,6 +1495,7 @@ async def chat_stream(data: ChatRequest, session: AsyncSession = Depends(get_ses
                 planner_input=prepared.planner_input,
                 planner_output=prepared.planner_output,
                 trace=prepared.trace,
+                fallback_models=prepared.fallback_models,
             )
             async for event, payload in agent_harness.run_agent(ctx, session):
                 yield sse(event, payload)

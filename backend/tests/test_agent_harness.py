@@ -957,3 +957,101 @@ async def test_run_agent_streams_final_answer_without_duplicate(monkeypatch):
     assert "".join(chunks).count(answer) == 1
     assert any(name == "done" and payload.get("ok") for name, payload in events)
     assert client.calls and client.calls[0]["stream"] is True
+
+
+async def test_complete_falls_back_to_secondary_model(monkeypatch):
+    import httpx
+    from openai import InternalServerError
+
+    class _Fail503:
+        async def create(self, **kwargs):
+            raise InternalServerError(
+                "Error code: 503 - Service temporarily unavailable",
+                response=httpx.Response(
+                    503,
+                    request=httpx.Request(
+                        "POST", "http://test/v1/chat/completions"
+                    ),
+                ),
+                body=None,
+            )
+
+    class _FallbackCompletions:
+        def __init__(self):
+            self.models: list[str] = []
+
+        async def create(self, **kwargs):
+            self.models.append(str(kwargs.get("model")))
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"answer":"from fallback"}'
+                        )
+                    )
+                ]
+            )
+
+    completions = _FallbackCompletions()
+    fallback_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=completions)
+    )
+    primary = SimpleNamespace(chat=SimpleNamespace(completions=_Fail503()))
+    ctx = _ctx(primary)
+    ctx.fallback_models = [(fallback_client, "deepseek-flash")]
+    monkeypatch.setattr(agent_harness, "MAX_LLM_RETRIES", 0)
+
+    text = await agent_harness._complete(ctx)
+
+    assert text == '{"answer":"from fallback"}'
+    assert ctx.model_name == "deepseek-flash"
+    assert completions.models == ["deepseek-flash"]
+
+
+async def test_stream_falls_back_to_secondary_model(monkeypatch):
+    import httpx
+    from openai import InternalServerError
+
+    class _Fail503:
+        async def create(self, **kwargs):
+            raise InternalServerError(
+                "Error code: 503 - Service temporarily unavailable",
+                response=httpx.Response(
+                    503,
+                    request=httpx.Request(
+                        "POST", "http://test/v1/chat/completions"
+                    ),
+                ),
+                body=None,
+            )
+
+    class _FallbackCompletions:
+        def __init__(self):
+            self.models: list[str] = []
+
+        async def create(self, **kwargs):
+            self.models.append(str(kwargs.get("model")))
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"answer":"stream fallback"}'
+                        )
+                    )
+                ]
+            )
+
+    completions = _FallbackCompletions()
+    fallback_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=completions)
+    )
+    primary = SimpleNamespace(chat=SimpleNamespace(completions=_Fail503()))
+    ctx = _ctx(primary)
+    ctx.fallback_models = [(fallback_client, "deepseek-flash")]
+    monkeypatch.setattr(agent_harness, "MAX_LLM_RETRIES", 0)
+
+    events = [item async for item in agent_harness._complete_events(ctx, "")]
+
+    assert ctx.model_name == "deepseek-flash"
+    assert completions.models == ["deepseek-flash"]
+    assert ("raw", '{"answer":"stream fallback"}') in events

@@ -276,3 +276,60 @@ test('可复用本笔记已上传的附件插入表格单元格', async ({
   const cell = reloaded.locator('table tbody tr').last().locator('td').nth(1)
   await expect(cell.locator('a', { hasText: 'existing.pdf' })).toHaveCount(1)
 })
+
+test('表格单元格附件转为卡片后刷新仍可展示', async ({
+  page,
+  kb,
+  notesApi,
+}) => {
+  const note = await notesApi.createNote({
+    title: 'E2E 表格附件卡片',
+    body_md: [
+      '| 说明 | 附件 |',
+      '| --- | --- |',
+      '| 户口本 | [户口本.pdf](/media/kb-1/example.pdf) |',
+    ].join('\n'),
+  })
+  await openWorkspace(page, kb.id, `/notes/${note.id}`)
+  const editor = page.locator('.ProseMirror').first()
+  const link = editor.locator('table a').first()
+  await expect(link).toBeVisible()
+  await link.click({ button: 'right' })
+  const item = page.getByRole('menuitem', { name: /内容卡片/ })
+  await expect(item).toBeVisible()
+  await item.click()
+  await expect(editor.locator('.embed-node')).toHaveCount(1)
+  await expect
+    .poll(async () => (await notesApi.getNote(note.id)).body_md, { timeout: 20_000 })
+    .toContain('data-kiwi-embed')
+  await page.reload()
+  const reloaded = page.locator('.ProseMirror').first()
+  await expect(reloaded.locator('table')).toHaveCount(1)
+  await expect(reloaded.locator('table .embed-node')).toHaveCount(1)
+})
+
+test('附件弹窗层级高于块拖动手柄', async ({ page, kb, notesApi }) => {
+  const note = await notesApi.createNote({
+    title: 'E2E 手柄层级',
+    body_md: '# 标题\n\n正文段落。',
+  })
+  await openWorkspace(page, kb.id, `/notes/${note.id}`)
+  const editor = page.locator('.ProseMirror').first()
+  await expect(editor).toBeVisible()
+  await editor.hover()
+  await page.waitForTimeout(200)
+  const handle = page.locator('#kiwi-drag-handle')
+  await expect(handle).toHaveCount(1)
+  const handleZ = await handle.evaluate(
+    (el) => Number(getComputedStyle(el).zIndex) || 0,
+  )
+  await page.getByRole('button', { name: '上传附件' }).click()
+  const dialog = page.locator('.kiwi-modal-panel').filter({ hasText: '点击选择文件' })
+  await expect(dialog).toBeVisible()
+  const overlayZ = await dialog.evaluate((el) => {
+    const overlay = el.closest('.fixed.inset-0')
+    return overlay ? Number(getComputedStyle(overlay).zIndex) || 0 : 0
+  })
+  expect(handleZ).toBeGreaterThan(0)
+  expect(overlayZ).toBeGreaterThan(handleZ)
+})

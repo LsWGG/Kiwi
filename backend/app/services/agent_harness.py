@@ -82,6 +82,8 @@ class AgentContext:
     last_attempts: int = 0
     # 由检索准备阶段提前创建的 trace；为空时 run_agent 自己创建。
     trace: agent_trace.AgentTrace | None = None
+    # 主模型不可用时的备用模型（client, model_name），按顺序尝试。
+    fallback_models: list[tuple[Any, str]] = field(default_factory=list)
 
 
 class AgentFormatError(Exception):
@@ -453,6 +455,18 @@ MAX_LLM_RETRIES = 2
 LLM_RETRY_DELAY = 1.2
 
 
+def _switch_fallback_model(ctx: AgentContext) -> bool:
+    """主模型重试耗尽后切换到下一个已配置模型。"""
+    while ctx.fallback_models:
+        client, model = ctx.fallback_models.pop(0)
+        if client is not None and model:
+            ctx.client = client
+            ctx.model_name = model
+            logger.warning("主模型不可用，切换备用模型：%s", model)
+            return True
+    return False
+
+
 async def _complete(ctx: AgentContext) -> str:
     attempts = 0
     ctx.last_usage = {}
@@ -474,37 +488,51 @@ async def _complete(ctx: AgentContext) -> str:
                 response = await call
             break
         except asyncio.TimeoutError:
-            if attempts >= MAX_LLM_RETRIES:
-                raise
-            attempts += 1
-            logger.warning(
-                "模型调用超时，第 %s/%s 次重试", attempts, MAX_LLM_RETRIES
-            )
-            await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+            if attempts < MAX_LLM_RETRIES:
+                attempts += 1
+                logger.warning(
+                    "模型调用超时，第 %s/%s 次重试", attempts, MAX_LLM_RETRIES
+                )
+                await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+                continue
+            if _switch_fallback_model(ctx):
+                attempts = 0
+                continue
+            raise
         except (APIConnectionError, APITimeoutError) as e:
             # 代理或网络偶发断连：已确认的写操作之后继续生成总结时也会遇到，
             # 直接失败会让用户以为操作没成功。短暂退避后重试。
-            if attempts >= MAX_LLM_RETRIES:
-                raise
-            attempts += 1
-            logger.warning(
-                "模型连接失败（%s），第 %s/%s 次重试",
-                type(e).__name__,
-                attempts,
-                MAX_LLM_RETRIES,
-            )
-            await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+            if attempts < MAX_LLM_RETRIES:
+                attempts += 1
+                logger.warning(
+                    "模型连接失败（%s），第 %s/%s 次重试",
+                    type(e).__name__,
+                    attempts,
+                    MAX_LLM_RETRIES,
+                )
+                await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+                continue
+            if _switch_fallback_model(ctx):
+                attempts = 0
+                continue
+            raise
         except APIStatusError as e:
-            if e.status_code not in (429, 500, 502, 503, 504) or attempts >= MAX_LLM_RETRIES:
+            if e.status_code not in (429, 500, 502, 503, 504):
                 raise
-            attempts += 1
-            logger.warning(
-                "模型服务返回 %s，第 %s/%s 次重试",
-                e.status_code,
-                attempts,
-                MAX_LLM_RETRIES,
-            )
-            await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+            if attempts < MAX_LLM_RETRIES:
+                attempts += 1
+                logger.warning(
+                    "模型服务返回 %s，第 %s/%s 次重试",
+                    e.status_code,
+                    attempts,
+                    MAX_LLM_RETRIES,
+                )
+                await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+                continue
+            if _switch_fallback_model(ctx):
+                attempts = 0
+                continue
+            raise
     choices = getattr(response, "choices", None) or []
     if not choices:
         raise AgentFormatError("模型没有返回内容")
@@ -784,44 +812,58 @@ async def _complete_events(
             yield ("raw", raw)
             return
         except asyncio.TimeoutError:
-            if emitted or attempts >= MAX_LLM_RETRIES:
+            if emitted:
                 raise
-            attempts += 1
-            logger.warning(
-                "模型流式调用超时，第 %s/%s 次重试", attempts, MAX_LLM_RETRIES
-            )
-            await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+            if attempts < MAX_LLM_RETRIES:
+                attempts += 1
+                logger.warning(
+                    "模型流式调用超时，第 %s/%s 次重试", attempts, MAX_LLM_RETRIES
+                )
+                await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+                continue
+            if _switch_fallback_model(ctx):
+                attempts = 0
+                continue
+            raise
         except (APIConnectionError, APITimeoutError) as e:
-            if emitted or attempts >= MAX_LLM_RETRIES:
+            if emitted:
                 raise
-            attempts += 1
-            logger.warning(
-                "模型流式连接失败（%s），第 %s/%s 次重试",
-                type(e).__name__,
-                attempts,
-                MAX_LLM_RETRIES,
-            )
-            await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+            if attempts < MAX_LLM_RETRIES:
+                attempts += 1
+                logger.warning(
+                    "模型流式连接失败（%s），第 %s/%s 次重试",
+                    type(e).__name__,
+                    attempts,
+                    MAX_LLM_RETRIES,
+                )
+                await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+                continue
+            if _switch_fallback_model(ctx):
+                attempts = 0
+                continue
+            raise
         except APIStatusError as e:
             if e.status_code in (400, 404, 422) and not emitted:
                 # 兼容不支持流式的接口：退回普通调用，牺牲流式但保持可用。
                 raw = await _complete(ctx)
                 yield ("raw", raw)
                 return
-            if (
-                e.status_code not in (429, 500, 502, 503, 504)
-                or emitted
-                or attempts >= MAX_LLM_RETRIES
-            ):
+            if e.status_code not in (429, 500, 502, 503, 504) or emitted:
                 raise
-            attempts += 1
-            logger.warning(
-                "模型流式服务返回 %s，第 %s/%s 次重试",
-                e.status_code,
-                attempts,
-                MAX_LLM_RETRIES,
-            )
-            await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+            if attempts < MAX_LLM_RETRIES:
+                attempts += 1
+                logger.warning(
+                    "模型流式服务返回 %s，第 %s/%s 次重试",
+                    e.status_code,
+                    attempts,
+                    MAX_LLM_RETRIES,
+                )
+                await asyncio.sleep(LLM_RETRY_DELAY * attempts)
+                continue
+            if _switch_fallback_model(ctx):
+                attempts = 0
+                continue
+            raise
 
 
 def _context_from_pending(

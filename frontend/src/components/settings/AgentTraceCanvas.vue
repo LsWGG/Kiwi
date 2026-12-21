@@ -9,7 +9,6 @@
 import { computed } from 'vue'
 import {
   Handle,
-  MarkerType,
   Position,
   VueFlow,
   useVueFlow,
@@ -149,32 +148,22 @@ function isQuery(event: TraceCanvasEvent) {
   return event.kind === 'query'
 }
 
-const EDGE_COLOR = 'rgb(var(--theme-text-secondary, 71 85 105) / 0.9)'
-const EDGE_MARKER_COLOR = 'rgb(var(--theme-text-secondary, 71 85 105) / 0.85)'
+const TRACE_EDGE_COLOR = 'rgb(var(--theme-text-secondary, 71 85 105))'
 
+/** 阶段之间只画一条直线箭头；自定义边保证线身与箭头使用同一颜色。 */
 function makeEdge(
   id: string,
   source: string,
   target: string,
-  dashed = false,
+  _dashed = false,
 ): Edge {
-  return {
-    id,
-    source,
-    target,
-    type: 'straight',
-    style: {
-      stroke: EDGE_COLOR,
-      strokeWidth: 2,
-      ...(dashed ? { strokeDasharray: '5 5' } : {}),
-    },
-    markerEnd: {
-      type: MarkerType.ArrowClosed,
-      color: EDGE_MARKER_COLOR,
-      width: 14,
-      height: 14,
-    },
-  }
+  return { id, source, target, type: 'trace' }
+}
+
+function traceArrowPoints(edge: any) {
+  const x = Number(edge?.targetX || 0)
+  const y = Number(edge?.targetY || 0)
+  return `${x},${y} ${x - 11},${y - 5.5} ${x - 11},${y + 5.5}`
 }
 
 interface TracePhaseChild {
@@ -392,6 +381,24 @@ function onNodesInitialized() {
       @node-click="onNodeClick"
       @nodes-initialized="onNodesInitialized"
     >
+      <template #edge-trace="edgeProps">
+        <g>
+          <line
+            :x1="edgeProps.sourceX"
+            :y1="edgeProps.sourceY"
+            :x2="edgeProps.targetX - 8"
+            :y2="edgeProps.targetY"
+            :stroke="TRACE_EDGE_COLOR"
+            stroke-width="2.5"
+            stroke-linecap="round"
+          />
+          <polygon
+            :points="traceArrowPoints(edgeProps)"
+            :fill="TRACE_EDGE_COLOR"
+          />
+        </g>
+      </template>
+
       <template #node-trace-phase="nodeProps">
         <div
           class="relative w-full cursor-grab rounded-2xl border border-slate-200/70 bg-white/55 p-2.5 shadow-sm backdrop-blur-sm"

@@ -364,6 +364,12 @@ export interface StudyPlan {
     passed: number
     passing_known: number
   }
+  strategy?: {
+    defer_types?: string[]
+    start_days_before_exam?: number | null
+    deferred_active?: boolean
+    coverage_threshold?: number
+  }
   computed_at: string
 }
 

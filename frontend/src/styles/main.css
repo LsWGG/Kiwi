@@ -937,7 +937,7 @@ html.kiwi-sticky-expanding .page-enter-from {
 /*
  * 行高手柄：贴合行底边框的横向拖拽条。
  * 放在行底部而不是单元格左侧，避免与编辑器左侧的全局块拖动手柄
- * （.drag-handle，fixed + z-index 80）抢事件。
+ * （.drag-handle，fixed + z-index 48）抢事件。
  */
 .kiwi-editor .ProseMirror .kiwi-row-resize-handle {
   position: absolute;
@@ -2334,7 +2334,8 @@ body.kiwi-row-resizing * {
  */
 #kiwi-drag-handle {
   position: fixed;
-  z-index: 80;
+  /* 低于 KiwiModal 的 z-50：弹窗打开时拖动手柄不能盖在弹窗上。 */
+  z-index: 48;
   /* 手柄挂在 body 之外，需自行跟随 --ui-scale 放大；margin-left 抵消 24px 定位基准与缩放宽度的差值 */
   width: calc(20px * var(--ui-scale));
   height: calc(26px * var(--ui-scale));

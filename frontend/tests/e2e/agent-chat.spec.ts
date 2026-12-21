@@ -451,6 +451,8 @@ test.describe('Agent 流转实时刷新', () => {
     await expect(dialog.getByText('完成', { exact: true }).first()).toBeVisible()
     const edges = await dialog.locator('.vue-flow__edge').count()
     expect(edges).toBeGreaterThan(0)
+    // 自定义箭头必须真正画出线身，而不仅是 marker。
+    await expect(dialog.locator('.vue-flow__edge line')).not.toHaveCount(0)
 
     // 轨迹完成后停止轮询，避免后台持续请求。
     const callsAfterDone = traceCalls

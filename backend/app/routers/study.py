@@ -153,7 +153,8 @@ async def put_profile(
     profile.preferred_mode = payload.preferred_mode
     profile.weak_areas = list(payload.weak_areas)
     if payload.profile_json:
-        profile.profile_json = dict(payload.profile_json)
+        # 合并而不是覆盖：避免编辑画像时丢掉冷启动对话 / 阶段策略。
+        profile.profile_json = {**(profile.profile_json or {}), **payload.profile_json}
     if payload.onboarded is not None:
         profile.onboarded = payload.onboarded
     profile.status = "active"

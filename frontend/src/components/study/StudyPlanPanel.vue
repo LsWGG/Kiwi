@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // StudyPlanPanel：学习计划 —— 阶段判定、14 天训练节奏、薄弱知识点与今日建议。
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useStudyStore, type PlanDay } from '@/stores/study'
+import { useStudyStore, QUESTION_TYPE_LABEL, type PlanDay } from '@/stores/study'
 import KiwiIcon from '@/components/ui/KiwiIcon.vue'
 import KiwiEmpty from '@/components/ui/KiwiEmpty.vue'
 import { toast } from '@/components/ui/toast'
@@ -42,6 +42,11 @@ const PHASE_META: Record<string, { label: string; desc: string; cls: string; ico
 }
 
 const meta = computed(() => PHASE_META[plan.value?.phase || 'initial'])
+const deferredLabels = computed(() =>
+  (plan.value?.strategy?.defer_types || [])
+    .map((t) => QUESTION_TYPE_LABEL[t as keyof typeof QUESTION_TYPE_LABEL] || t)
+    .join('、'),
+)
 
 const todayStr = computed(() => {
   const d = new Date()
@@ -208,6 +213,23 @@ onMounted(() => {
           <p class="text-[11px] text-slate-600 leading-relaxed flex items-start gap-1.5">
             <KiwiIcon name="sparkle" :size="12" class="text-kiwi-500 mt-0.5 shrink-0" />
             {{ plan.rationale }}
+          </p>
+          <p
+            v-if="deferredLabels"
+            class="mt-1.5 pl-[18px] flex items-start gap-1.5 text-[10.5px] text-slate-500"
+          >
+            <KiwiIcon name="clock" :size="11" class="mt-0.5 shrink-0 text-slate-400" />
+            <span>
+              {{ deferredLabels }}：
+              <template v-if="plan.strategy?.deferred_active">
+                {{
+                  plan.strategy?.start_days_before_exam
+                    ? `考前 ${plan.strategy.start_days_before_exam} 天开始`
+                    : `掌握度达到 ${pct(plan.strategy?.coverage_threshold ?? 0.7)}% 后开始`
+                }}
+              </template>
+              <template v-else>已进入计划</template>
+            </span>
           </p>
           <div
             v-if="plan.exam_history?.count"

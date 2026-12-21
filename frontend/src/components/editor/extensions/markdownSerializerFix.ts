@@ -15,7 +15,8 @@
  * `trimInline` / `scanDelims` 复制自 tiptap-markdown（MIT License，
  * https://github.com/aguingand/tiptap-markdown）。
  */
-import { Extension } from '@tiptap/core'
+import { Extension, getHTMLFromFragment } from '@tiptap/core'
+import { Fragment } from '@tiptap/pm/model'
 import { MarkdownSerializerState } from 'prosemirror-markdown'
 import markdownit from 'markdown-it'
 
@@ -114,7 +115,23 @@ class FixedMarkdownSerializerState extends MarkdownSerializerState {
 function serializeWithFix(editor: any, content: any) {
   const stored = editor.storage.markdown
   const serializer = stored.serializer
-  const state = new (FixedMarkdownSerializerState as any)(serializer.nodes, serializer.marks, {
+  // serializer.nodes 是 getter，每次都会生成新的绑定函数；在本次序列化前
+  // 单独包一层 table 序列化，避免修改 getter 返回的临时对象无效。
+  const nodes = { ...serializer.nodes }
+  const table = nodes.table as any
+  // serializer.nodes 的每个值就是绑好的 serialize 函数，不是 { serialize } 对象。
+  if (typeof table === 'function' && !table.__kiwiTableGuard) {
+    const guarded = function (state: any, node: any, parent: any) {
+      if (cellHasNonParagraphBlock(node)) {
+        writeTableHtml(state, node)
+        return
+      }
+      return table(state, node, parent)
+    }
+    guarded.__kiwiTableGuard = true
+    nodes.table = guarded
+  }
+  const state = new (FixedMarkdownSerializerState as any)(nodes, serializer.marks, {
     hardBreakNodeName: 'hardBreak',
     // 上游 serialize() 没把 Markdown.configure 的 tightLists 传给状态，
     // 导致没有 tight 属性的 taskList 总是被序列化成松散列表。
@@ -122,6 +139,33 @@ function serializeWithFix(editor: any, content: any) {
   })
   state.renderContent(content)
   return state.out
+}
+
+/** 表格单元格里出现图片 / 卡片等块节点时，Markdown 管道表格无法表达，改走 HTML。 */
+function cellHasNonParagraphBlock(node: any): boolean {
+  let found = false
+  node.forEach((row: any) => {
+    row.forEach((cell: any) => {
+      if (found) return
+      if (cell.childCount !== 1) return
+      const child = cell.firstChild
+      if (child && child.type?.name !== 'paragraph') found = true
+    })
+  })
+  return found
+}
+
+function writeTableHtml(state: any, node: any) {
+  const html = getHTMLFromFragment(Fragment.from(node), node.type.schema)
+  const dom = new DOMParser().parseFromString(html, 'text/html')
+  const element = dom.body.firstElementChild
+  if (element) {
+    element.innerHTML = element.innerHTML.trim() ? `\n${element.innerHTML}\n` : '\n'
+    state.write(element.outerHTML)
+  } else {
+    state.write(html)
+  }
+  if (node.isBlock) state.closeBlock(node)
 }
 
 export const MarkdownSerializerFix = Extension.create({

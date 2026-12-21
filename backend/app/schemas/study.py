@@ -409,6 +409,8 @@ class StudyPlanOut(BaseModel):
     due_count: int = 0
     # 最近三次仿真成绩摘要：{count, avg_rate, latest_rate, passed, passing_known}
     exam_history: dict = Field(default_factory=dict)
+    # 阶段策略：defer_types / start_days_before_exam / deferred_active 等
+    strategy: dict = Field(default_factory=dict)
     computed_at: datetime
 
 

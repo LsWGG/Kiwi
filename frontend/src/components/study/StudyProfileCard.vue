@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // StudyProfileCard：学习画像表单 —— 目标/水平/时长/考试模板/目标日期/训练偏好/关注与薄弱知识点。
 import { computed, onMounted, ref, watch } from 'vue'
-import { useStudyStore } from '@/stores/study'
+import { useStudyStore, QUESTION_TYPE_LABEL, type QuestionType } from '@/stores/study'
 import KiwiIcon from '@/components/ui/KiwiIcon.vue'
 import KiwiDateInput from '@/components/ui/KiwiDateInput.vue'
 import KiwiSelect from '@/components/ui/KiwiSelect.vue'
@@ -24,6 +24,8 @@ const weakAreas = ref<string[]>([])
 const templateId = ref<string | null>(null)
 const targetDate = ref<string>('')
 const preferredMode = ref<'auto' | 'drill' | 'mock'>('auto')
+const deferTypes = ref<string[]>(['essay'])
+const deferStartDays = ref(60)
 
 const saving = ref(false)
 
@@ -48,6 +50,37 @@ const modeOptions: { value: 'auto' | 'drill' | 'mock'; label: string; desc: stri
 const minutePresets = [15, 30, 45, 60]
 
 const examTemplates = computed(() => study.templates)
+const deferrableTypes = computed(() => {
+  const tpl = examTemplates.value.find((t) => t.id === templateId.value)
+  const seen = new Set<string>()
+  const items: Array<{ value: string; label: string }> = []
+  for (const section of tpl?.question_types || []) {
+    if (!section?.type || seen.has(section.type)) continue
+    seen.add(section.type)
+    items.push({
+      value: section.type,
+      label:
+        section.name ||
+        QUESTION_TYPE_LABEL[section.type as QuestionType] ||
+        section.type,
+    })
+  }
+  if (!items.length) {
+    for (const value of ['essay', 'case_analysis', 'short_answer']) {
+      items.push({
+        value,
+        label: QUESTION_TYPE_LABEL[value as QuestionType] || value,
+      })
+    }
+  }
+  return items
+})
+
+function toggleDeferType(value: string) {
+  deferTypes.value = deferTypes.value.includes(value)
+    ? deferTypes.value.filter((item) => item !== value)
+    : [...deferTypes.value, value]
+}
 
 function addTopic() {
   const t = topicInput.value.trim()
@@ -94,6 +127,19 @@ function onTemplateChange() {
 async function submit() {
   saving.value = true
   try {
+    const existing = ((study.profile?.profile_json?.strategy || {}) as Record<string, any>)
+    const strategy: Record<string, any> = {
+      ...existing,
+      defer_types: [...deferTypes.value],
+    }
+    if (deferTypes.value.length) {
+      strategy.start_days_before_exam = Math.min(
+        365,
+        Math.max(1, Math.round(Number(deferStartDays.value) || 60)),
+      )
+    } else {
+      delete strategy.start_days_before_exam
+    }
     await study.saveProfile({
       goal_type: goalType.value,
       level_prior: levelPrior.value,
@@ -104,6 +150,7 @@ async function submit() {
       target_date: targetDate.value || null,
       preferred_mode: preferredMode.value,
       onboarded: true,
+      profile_json: { strategy },
     })
     toast.success('画像已保存')
     emit('saved')
@@ -125,6 +172,11 @@ function fillFromProfile() {
   templateId.value = p.exam_template_id || null
   targetDate.value = p.target_date || ''
   preferredMode.value = (p.preferred_mode as any) || 'auto'
+  const strategy = ((p.profile_json?.strategy || {}) as Record<string, any>)
+  deferTypes.value = Array.isArray(strategy.defer_types)
+    ? strategy.defer_types.filter((x: unknown) => typeof x === 'string')
+    : ['essay']
+  deferStartDays.value = Number(strategy.start_days_before_exam) || 60
 }
 onMounted(async () => {
   fillFromProfile()
@@ -201,6 +253,47 @@ watch(() => study.templates, () => {}, { deep: true })
           <p class="text-xs font-medium text-slate-500 mb-2">目标日期</p>
           <KiwiDateInput v-model="targetDate" trigger-class="!h-9 !text-sm" />
           <p class="text-[10px] text-slate-400 mt-1.5">用于计算剩余天数与冲刺阶段</p>
+        </div>
+      </section>
+
+      <!-- 阶段策略（考试导向） -->
+      <section
+        v-if="goalType === 'exam'"
+        class="rounded-xl border border-slate-200/80 bg-white/60 px-3.5 py-3"
+      >
+        <p class="text-xs font-medium text-slate-600">阶段策略</p>
+        <p class="text-[10px] text-slate-400 mt-0.5">
+          选中的题型放到最后阶段再练，前面先打基础
+        </p>
+        <div class="mt-2.5 flex flex-wrap gap-1.5">
+          <button
+            v-for="item in deferrableTypes"
+            :key="item.value"
+            type="button"
+            class="rounded-lg border px-2.5 py-1 text-[11px] transition-colors"
+            :class="
+              deferTypes.includes(item.value)
+                ? 'border-kiwi-300 bg-kiwi-50 text-kiwi-700'
+                : 'border-slate-200/80 bg-white/70 text-slate-500 hover:border-kiwi-200'
+            "
+            @click="toggleDeferType(item.value)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+        <div
+          v-if="deferTypes.length"
+          class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500"
+        >
+          <span>考前</span>
+          <input
+            v-model.number="deferStartDays"
+            type="number"
+            min="1"
+            max="365"
+            class="kiwi-input !h-7 w-16 px-2 text-center text-[11px]"
+          />
+          <span>天再开始；未设目标日期时，掌握度达到 70% 后开始。</span>
         </div>
       </section>
 
