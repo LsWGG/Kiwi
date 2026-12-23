@@ -736,7 +736,7 @@ onBeforeUnmount(() => {
           返回列表
         </button>
       </div>
-      <div class="max-w-xl mx-auto kiwi-card p-7 text-center">
+      <div class="max-w-xl mx-auto 2xl:max-w-2xl kiwi-card p-7 text-center">
         <div class="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-400 to-violet-600 text-white grid place-items-center shadow-glow mb-4">
           <KiwiIcon name="book" :size="26" />
         </div>
@@ -861,7 +861,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="currentItem" class="max-w-3xl mx-auto">
+      <div v-if="currentItem" class="max-w-3xl mx-auto 2xl:max-w-4xl min-[2400px]:max-w-5xl min-[3400px]:max-w-6xl">
         <div class="flex items-center justify-between mb-2 px-1">
           <span class="text-[11px] text-slate-400">
             第 {{ index + 1 }} 题 / {{ examItems.length }} · {{ currentItem.section_name }} ·
@@ -1020,7 +1020,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="max-w-4xl mx-auto space-y-4">
+      <div class="max-w-4xl mx-auto space-y-4 2xl:max-w-5xl min-[2400px]:max-w-6xl min-[3400px]:max-w-[80rem]">
         <!-- 成绩头 -->
         <div class="kiwi-card p-6 relative overflow-hidden">
           <div class="absolute -right-8 -top-8 w-40 h-40 rounded-full bg-gradient-to-br from-violet-100/70 to-kiwi-100/40 blur-2xl pointer-events-none" />

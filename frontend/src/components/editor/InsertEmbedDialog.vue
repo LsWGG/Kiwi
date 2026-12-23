@@ -243,7 +243,7 @@ function submitFiles() {
         <input ref="fileInput" type="file" multiple class="hidden" @change="onPick" />
       </div>
 
-      <div v-if="files.length" class="space-y-1.5">
+      <div v-if="files.length" class="embed-pending-list max-h-40 space-y-1.5 overflow-y-auto overscroll-contain pr-1">
         <div v-for="(file, index) in files" :key="`${file.name}-${index}`" class="embed-file-row">
           <KiwiIcon name="file" :size="13" class="shrink-0 text-slate-400" />
           <span class="min-w-0 flex-1 truncate text-[12px] text-slate-600">{{ file.name }}</span>
@@ -261,21 +261,23 @@ function submitFiles() {
 
       <div v-if="existing?.length" class="space-y-1.5">
         <p class="text-[11px] font-medium text-slate-500">本笔记已上传</p>
-        <div
-          v-for="att in existing"
-          :key="att.id"
-          class="embed-file-row"
-        >
-          <KiwiIcon name="file" :size="13" class="shrink-0 text-slate-400" />
-          <span class="min-w-0 flex-1 truncate text-[12px] text-slate-600">{{ att.filename }}</span>
-          <span class="shrink-0 text-[10.5px] tabular-nums text-slate-400">{{ formatSize(att.size) }}</span>
-          <button
-            type="button"
-            class="shrink-0 rounded-md px-2 py-0.5 text-[11px] text-kiwi-600 transition-colors hover:bg-white"
-            @click="emit('insert-existing', att)"
+        <div class="embed-existing-list max-h-56 space-y-1.5 overflow-y-auto overscroll-contain pr-1">
+          <div
+            v-for="att in existing"
+            :key="att.id"
+            class="embed-file-row"
           >
-            插入
-          </button>
+            <KiwiIcon name="file" :size="13" class="shrink-0 text-slate-400" />
+            <span class="min-w-0 flex-1 truncate text-[12px] text-slate-600">{{ att.filename }}</span>
+            <span class="shrink-0 text-[10.5px] tabular-nums text-slate-400">{{ formatSize(att.size) }}</span>
+            <button
+              type="button"
+              class="shrink-0 rounded-md px-2 py-0.5 text-[11px] text-kiwi-600 transition-colors hover:bg-white"
+              @click="emit('insert-existing', att)"
+            >
+              插入
+            </button>
+          </div>
         </div>
       </div>
 

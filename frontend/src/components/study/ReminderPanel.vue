@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** 提醒设置：每日复习 / 待办提醒、每周学习报告与本设备推送订阅。 */
 import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { usePushStore } from '@/stores/push'
 import { IS_DESKTOP } from '@/desktop/env'
 import KiwiIcon from '@/components/ui/KiwiIcon.vue'
@@ -24,6 +25,12 @@ function setHour(value: string | number) {
 const enabled = computed(() => push.status?.enabled ?? false)
 const devices = computed(() => push.devices)
 const permissionDenied = computed(() => push.permission === 'denied')
+const clawbotConnected = computed(() => !!push.status?.clawbot_connected)
+const clawbotReady = computed(() => !!push.status?.clawbot_ready)
+const clawbotEnabled = computed(() => !!push.status?.clawbot_enabled)
+const canTest = computed(
+  () => devices.value.length > 0 || (clawbotEnabled.value && clawbotReady.value),
+)
 
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
@@ -83,6 +90,19 @@ function toggleWeekly() {
   void saveSchedule()
 }
 
+async function toggleClawbot() {
+  if (!push.status || saving.value) return
+  saving.value = true
+  try {
+    await push.setClawbotEnabled(!clawbotEnabled.value)
+    toast.success(clawbotEnabled.value ? '已开启 ClawBot 学习提醒' : '已关闭 ClawBot 学习提醒')
+  } catch (error) {
+    toast.error(messageOf(error, '保存 ClawBot 提醒设置失败'))
+  } finally {
+    saving.value = false
+  }
+}
+
 async function enableDevice() {
   try {
     await push.subscribe()
@@ -113,8 +133,11 @@ async function removeDevice(endpoint: string) {
 async function sendTest() {
   try {
     const result = await push.sendTest()
-    if (result.sent > 0) toast.success(`测试通知已发送到 ${result.sent} 台设备`)
-    else toast.error('推送失败，请检查浏览器通知权限')
+    const targets: string[] = []
+    if (result.sent > 0) targets.push(`${result.sent} 台设备`)
+    if (result.clawbot) targets.push('ClawBot')
+    if (targets.length) toast.success(`测试通知已发送到 ${targets.join('、')}`)
+    else toast.error('推送失败，请检查浏览器通知权限或 ClawBot 连接')
   } catch (error) {
     toast.error(messageOf(error, '发送测试通知失败'))
   }
@@ -134,7 +157,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-4 animate-fade-up">
+  <div class="w-full space-y-4 animate-fade-up">
     <div class="flex items-center gap-2">
       <span
         class="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-kiwi-400 to-kiwi-600 text-white shadow-sm"
@@ -237,6 +260,64 @@ onMounted(async () => {
       <section class="kiwi-card p-4">
         <div class="flex items-start gap-3">
           <span class="mt-0.5 grid h-8 w-8 place-items-center rounded-lg bg-kiwi-50 text-kiwi-600">
+            <KiwiIcon name="chat" :size="16" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2">
+              <p class="text-[13px] font-medium text-slate-700">ClawBot 通知</p>
+              <span
+                v-if="clawbotEnabled && clawbotReady"
+                class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-700"
+              >
+                已开启
+              </span>
+            </div>
+            <p v-if="!clawbotConnected" class="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+              尚未连接 ClawBot；请先到
+              <RouterLink
+                to="/settings/wechat"
+                class="font-medium text-kiwi-600 underline-offset-2 hover:underline"
+              >
+                设置 → ClawBot
+              </RouterLink>
+              启用并扫码登录。
+            </p>
+            <p v-else-if="!clawbotReady" class="mt-0.5 text-[11px] leading-relaxed text-amber-600">
+              ClawBot 已连接，但还没有联系人；请先在 ClawBot 聊天窗口给 Bot 发送一条消息。
+            </p>
+            <p v-else-if="!enabled" class="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+              开启上方「每日提醒」后，选择 ClawBot 接收每日提醒与每周学习报告。
+            </p>
+            <p v-else class="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+              通过 ClawBot 发送每日提醒与每周学习报告；与上方提醒时间一致。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="ClawBot 通知"
+            :aria-checked="clawbotEnabled"
+            :disabled="
+              saving ||
+              !clawbotConnected ||
+              (!clawbotReady && !clawbotEnabled) ||
+              (!enabled && !clawbotEnabled)
+            "
+            class="relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50"
+            :class="clawbotEnabled ? 'bg-kiwi-500' : 'bg-slate-200'"
+            @click="toggleClawbot"
+          >
+            <span
+              class="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-all duration-200"
+              :class="clawbotEnabled ? 'left-[22px]' : 'left-0.5'"
+            />
+          </button>
+        </div>
+      </section>
+
+      <section class="kiwi-card p-4">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 grid h-8 w-8 place-items-center rounded-lg bg-kiwi-50 text-kiwi-600">
             <KiwiIcon name="smartphone" :size="16" />
           </span>
           <div class="min-w-0 flex-1">
@@ -312,7 +393,7 @@ onMounted(async () => {
         <div>
           <p class="text-[12.5px] text-slate-700">测试推送</p>
           <p class="mt-0.5 text-[10.5px] text-slate-400">
-            立即向全部已订阅设备发送一条测试通知
+            立即向已订阅设备 / 已开启的 ClawBot 发送一条测试通知
             <span v-if="push.status.last_daily_date">
               ；上次每日提醒 {{ push.status.last_daily_date }}
             </span>
@@ -320,7 +401,7 @@ onMounted(async () => {
         </div>
         <button
           class="kiwi-btn-ghost shrink-0 !px-2.5 !py-1.5 !text-[11px]"
-          :disabled="push.busy || !devices.length"
+          :disabled="push.busy || !canTest"
           @click="sendTest"
         >
           发送测试

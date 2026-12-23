@@ -16,6 +16,7 @@ import logging
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,8 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
     ExamTemplate,
     KnowledgeBase,
-    LLMConfig,
     LearningTopic,
+    LLMConfig,
     MockExam,
     StudyAttempt,
     StudyPlan,
@@ -60,6 +61,7 @@ from app.schemas.study import (
     QuestionOut,
     StudyPlanOut,
 )
+from app.services.anki_decks import pick_anki_question
 from app.services.fsrs import (
     AGAIN,
     REVIEW_STATES,
@@ -1180,6 +1182,7 @@ def _question_out(
         web_sources=q.web_sources_json or [],
         confidence_level=q.confidence_level or "unverified",
         multiple=qtype == "multiple_choice",
+        deck=qj.get("deck") or None,
     )
 
 
@@ -1310,6 +1313,19 @@ async def generate_drill_question(
         return _question_out(q, page.slug, page.title)
 
 
+async def generate_anki_question(
+    kb_id: uuid.UUID,
+    deck: str,
+    exclude_ids: set[uuid.UUID] | None = None,
+) -> QuestionOut:
+    """从导入的 Anki 牌组中抽取一道练习题。"""
+    async with async_session_factory() as db:
+        q = await pick_anki_question(db, kb_id, deck, exclude_ids)
+        if q is None:
+            raise StudyEngineError("该牌组的题目已全部练完，可以结束本组。")
+        return _question_out(q)
+
+
 async def generate_drill_question_for_session(
     session_id: uuid.UUID,
     previous_fingerprints: list[str] | None = None,
@@ -1324,14 +1340,35 @@ async def generate_drill_question_for_session(
         if session.status != "in_progress":
             raise StudyEngineError("该会话已结束。")
         kb_id = session.kb_id
-        profile = await StudyProfileRepo(db).get_by_kb(kb_id)
-        if profile is None:
-            raise StudyEngineError("请先完善学习画像再开始训练。")
         kb = await db.get(KnowledgeBase, kb_id)
         if kb is None:
             raise StudyEngineError("知识库不存在。")
 
         mode = session.mode or "drill"
+        if mode == "anki":
+            deck = (session.topic_slug or "").strip()
+            if not deck:
+                raise StudyEngineError("牌组信息缺失，请重新开始练习。")
+            answered_ids = set(
+                (
+                    await db.execute(
+                        select(StudyAttempt.question_id).where(
+                            StudyAttempt.session_id == session_id,
+                            StudyAttempt.question_id.isnot(None),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            q = await pick_anki_question(db, kb_id, deck, answered_ids)
+            if q is None:
+                raise StudyEngineError("该牌组的题目已全部练完，可以结束本组。")
+            return _question_out(q)
+
+        profile = await StudyProfileRepo(db).get_by_kb(kb_id)
+        if profile is None:
+            raise StudyEngineError("请先完善学习画像再开始训练。")
         used = set(previous_fingerprints or [])
         stems = [s for s in (used_stems or []) if s]
         template = await _get_template_for_profile(db, profile)
@@ -1905,9 +1942,16 @@ async def grade_and_record(
             },
             mode=session.mode or "drill",
         )
-        score, due_at = await apply_outcome(
-            db, q.kb_id, q, grade["ratio"], grade["correct"]
-        )
+        is_anki_session = (session.mode or "") == "anki"
+        if is_anki_session:
+            # Anki 牌组练习独立于知识点掌握度 / FSRS 复习队列：导入卡片大多
+            # 没有 Wiki 知识点，不应污染「未分类」掌握度与今日复习。
+            score: float = 0.0
+            due_at = None
+        else:
+            score, due_at = await apply_outcome(
+                db, q.kb_id, q, grade["ratio"], grade["correct"]
+            )
         await db.commit()
 
         dims = [
@@ -1935,9 +1979,13 @@ async def grade_and_record(
             user_answer=text,
             question_type=qtype,
             dimensions=dims,
-            mastery={q.topic_slug or "general": score},
+            mastery={} if is_anki_session else {q.topic_slug or "general": score},
             review_due_at=due_at,
-            variant_available=qtype in OBJECTIVE_TYPES,
+            variant_available=(
+                not is_anki_session
+                and qtype in OBJECTIVE_TYPES
+                and bool(q.wiki_page_id or q.topic_slug)
+            ),
             confidence_level=q.confidence_level or "unverified",
         )
 

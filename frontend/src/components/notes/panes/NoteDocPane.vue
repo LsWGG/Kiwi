@@ -282,7 +282,7 @@ const isBuiltinKb = computed(
   () => kbs.kbs.find((kb) => kb.id === props.note.kb_id)?.is_builtin === true,
 )
 const pagePrefs = computed(() =>
-  resolvePagePrefs(props.note.props_json?.page_prefs, isBuiltinKb.value ? 'full' : 'standard'),
+  resolvePagePrefs(props.note.props_json?.page_prefs, isBuiltinKb.value ? 'full' : 'wide'),
 )
 /** 多级有序列表编号样式按笔记持久化，编辑 / 阅读 / 分屏共用。 */
 const orderedListStyle = computed(() =>
@@ -1570,41 +1570,43 @@ async function copyMarkdown() {
             />
           </div>
 
-          <div v-if="liteRead" class="mx-auto w-full max-w-[880px] flex-1 px-3 pb-24 pt-1">
-            <div class="flex items-center gap-1.5">
-              <span
-                v-if="note.props_json?.emoji"
-                class="w-9 shrink-0 text-center text-[24px] leading-none"
-              >{{ note.props_json.emoji }}</span>
-              <h1
-                class="min-w-0 flex-1 text-[27px] leading-[1.22] font-semibold tracking-[-0.022em] text-slate-900"
+          <div v-if="liteRead" class="mx-auto w-full max-w-[920px] flex-1 px-3 pb-24 pt-1">
+            <div class="note-reading-sheet">
+              <div class="flex items-center gap-1.5">
+                <span
+                  v-if="note.props_json?.emoji"
+                  class="w-9 shrink-0 text-center text-[24px] leading-none"
+                >{{ note.props_json.emoji }}</span>
+                <h1
+                  class="min-w-0 flex-1 text-[27px] leading-[1.22] font-semibold tracking-[-0.022em] text-slate-900"
+                >
+                  {{ title || '无标题文档' }}
+                </h1>
+              </div>
+              <p class="mb-4 mt-3 flex items-center gap-1.5 text-[11px] text-slate-500">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-gradient-to-br from-kiwi-300 to-kiwi-500"
+                  aria-hidden="true"
+                />
+                {{ updatedText }}
+              </p>
+              <div
+                class="mb-5 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200/70 bg-amber-50/60 px-3 py-2 text-[11.5px] leading-relaxed text-amber-700"
               >
-                {{ title || '无标题文档' }}
-              </h1>
+                <KiwiIcon name="alert" :size="12" />
+                <span>
+                  超长正文（{{ liteReadChars }} 字符）已启用轻量阅读模式，优先保证打开速度。
+                </span>
+                <button
+                  type="button"
+                  class="ml-auto rounded-md border border-amber-300/80 px-2 py-0.5 text-[11px] font-medium text-amber-800 transition hover:bg-amber-100"
+                  @click="setView('edit')"
+                >
+                  切换编辑视图
+                </button>
+              </div>
+              <MarkdownView :content="readBody" :plugins="true" pane-actions />
             </div>
-            <p class="mb-3 mt-2.5 flex items-center gap-1.5 text-[11px] text-slate-400">
-              <span
-                class="h-1.5 w-1.5 shrink-0 rounded-full bg-gradient-to-br from-kiwi-300 to-kiwi-500"
-                aria-hidden="true"
-              />
-              {{ updatedText }}
-            </p>
-            <div
-              class="mb-5 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200/70 bg-amber-50/60 px-3 py-2 text-[11.5px] leading-relaxed text-amber-700"
-            >
-              <KiwiIcon name="alert" :size="12" />
-              <span>
-                超长正文（{{ liteReadChars }} 字符）已启用轻量阅读模式，优先保证打开速度。
-              </span>
-              <button
-                type="button"
-                class="ml-auto rounded-md border border-amber-300/80 px-2 py-0.5 text-[11px] font-medium text-amber-800 transition hover:bg-amber-100"
-                @click="setView('edit')"
-              >
-                切换编辑视图
-              </button>
-            </div>
-            <MarkdownView :content="readBody" :plugins="true" pane-actions />
           </div>
 
           <KiwiEditor
@@ -1662,7 +1664,7 @@ async function copyMarkdown() {
                   @keydown.enter.prevent="focusBody"
                 />
               </div>
-              <p class="mt-2.5 mb-4 flex items-center gap-1.5 text-[11px] text-slate-400">
+              <p class="mt-2.5 mb-4 flex items-center gap-1.5 text-[11px] text-slate-500">
                 <span
                   class="h-1.5 w-1.5 shrink-0 rounded-full bg-gradient-to-br from-kiwi-300 to-kiwi-500"
                   aria-hidden="true"
@@ -1776,6 +1778,24 @@ async function copyMarkdown() {
 </template>
 
 <style scoped>
+.note-reading-sheet {
+  min-height: 60vh;
+  border: 1px solid rgb(var(--theme-border) / 0.8);
+  border-radius: 12px;
+  padding: 2.2rem 2.4rem 2.8rem;
+  color: rgb(var(--theme-text-primary));
+  background-color: rgb(var(--theme-surface));
+  box-shadow:
+    0 0 0 1px rgb(var(--theme-border) / 0.55),
+    0 1px 2px rgb(15 23 42 / 0.06),
+    0 18px 44px -28px rgb(15 23 42 / 0.3);
+}
+@media (max-width: 767px) {
+  .note-reading-sheet {
+    padding: 1.25rem 1rem 1.8rem;
+    border-radius: 10px;
+  }
+}
 .reading-zen {
   position: fixed;
   inset: 0;

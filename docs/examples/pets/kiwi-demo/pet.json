@@ -1,0 +1,89 @@
+{
+  "manifest_version": 1,
+  "kind": "pet",
+  "key": "kiwi-demo",
+  "name": "示例小星灵",
+  "version": "1.0.0",
+  "description": "一只会陪你学习、偶尔打盹的示例桌面宠物。",
+  "author": "Kiwi",
+  "size": 120,
+  "smart": true,
+  "actions": [
+    {
+      "id": "idle",
+      "name": "安静待机",
+      "trigger": "idle",
+      "animation": "float",
+      "lines": [],
+      "weight": 1,
+      "enabled": true,
+      "duration_ms": 1600,
+      "svg": "assets/idle.svg"
+    },
+    {
+      "id": "greet",
+      "name": "打招呼",
+      "trigger": "click",
+      "animation": "bounce",
+      "lines": [
+        "今天也要加油呀～",
+        "嗨，我在这里陪你！",
+        "要不要休息一下，喝口水？"
+      ],
+      "weight": 1,
+      "enabled": true,
+      "duration_ms": 1600,
+      "svg": "assets/greet.svg"
+    },
+    {
+      "id": "drag",
+      "name": "被拎起来",
+      "trigger": "drag",
+      "animation": "sway",
+      "lines": ["哇，要带我去哪里？"],
+      "weight": 1,
+      "enabled": true,
+      "duration_ms": 1200
+    },
+    {
+      "id": "study",
+      "name": "学习陪伴",
+      "trigger": "study",
+      "animation": "pulse",
+      "lines": ["专注学习的样子真好看！", "累了就歇一会儿～"],
+      "weight": 1,
+      "enabled": true,
+      "duration_ms": 2200
+    },
+    {
+      "id": "stretch",
+      "name": "伸懒腰",
+      "trigger": "auto",
+      "animation": "stretch",
+      "lines": ["伸个懒腰～"],
+      "weight": 2,
+      "enabled": true,
+      "duration_ms": 1800
+    },
+    {
+      "id": "spin",
+      "name": "转个圈",
+      "trigger": "auto",
+      "animation": "spin",
+      "lines": ["转个圈给你看！"],
+      "weight": 1,
+      "enabled": true,
+      "duration_ms": 1400
+    },
+    {
+      "id": "nap",
+      "name": "打个盹",
+      "trigger": "idle_long",
+      "animation": "sleep",
+      "lines": ["Zzz… 我打个盹儿。"],
+      "weight": 1,
+      "enabled": true,
+      "duration_ms": 3200
+    }
+  ]
+}

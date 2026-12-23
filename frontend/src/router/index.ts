@@ -87,6 +87,11 @@ const router = createRouter({
           component: () => import('@/views/settings/ThemeSettingsView.vue'),
         },
         {
+          path: 'settings/pet',
+          name: 'settings-pet',
+          component: () => import('@/views/settings/PetSettingsView.vue'),
+        },
+        {
           path: 'settings/plugins',
           name: 'settings-plugins',
           component: () => import('@/views/settings/PluginSettingsView.vue'),

@@ -465,6 +465,190 @@ test.describe('Agent 流转实时刷新', () => {
   })
 })
 
+test.describe('Agent 流转 4K 连线', () => {
+  test('4K UI 缩放下阶段连线仍贴合节点', async ({ page }) => {
+    const sessionId = randomUUID()
+    const kbId = '33333333-3333-4333-8333-333333333333'
+    const detail = {
+      id: sessionId,
+      title: '新的问答',
+      scope: { scope: 'kb', kb_ids: [kbId], note_ids: [], folder_ids: [] },
+      intent: 'auto',
+      llm_config_id: null,
+      message_count: 1,
+      messages: [],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }
+
+    await page.route('**/api/kbs', async (route) => {
+      await route.fulfill({
+        json: [
+          {
+            id: kbId,
+            name: '4K 流转测试库',
+            slug: 'trace-4k',
+            description: '',
+            embedding_model: 'bge-m3',
+            llm_config_id: null,
+            pinned: false,
+            learning_enabled: false,
+            is_builtin: false,
+            builtin_key: null,
+            deleted_at: null,
+            sort_order: 0,
+            wiki_compile_interval_hours: 0,
+            wiki_compile_last_at: null,
+            wiki_compile_last_status: {},
+            todo_sync_interval_hours: 0,
+            todo_sync_last_at: null,
+            todo_open_count: 0,
+            todo_done_count: 0,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            source_count: 0,
+            wiki_count: 0,
+            note_count: 0,
+            onboarded: true,
+          },
+        ],
+      })
+    })
+    await page.route('**/api/llm/configs', async (route) => {
+      await route.fulfill({ json: [] })
+    })
+    await page.route('**/api/chat/sessions?*', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ json: { items: [] } })
+        return
+      }
+      await route.fulfill({ json: detail })
+    })
+    await page.route('**/api/chat/sessions', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({ status: 201, json: detail })
+        return
+      }
+      await route.fulfill({ json: { items: [] } })
+    })
+    await page.route(`**/api/chat/sessions/${sessionId}`, async (route) => {
+      await route.fulfill({ json: detail })
+    })
+    await page.route('**/api/chat/stream', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sse([
+          ['trace', { trace_id: 'live-trace-4k' }],
+          ['chunk', { text: '这是 4K 连线测试回答。' }],
+          ['done', { ok: true }],
+        ]),
+      })
+    })
+    await page.route('**/api/maintenance/agent-traces/**', async (route) => {
+      await route.fulfill({
+        json: {
+          id: 'live-trace-4k',
+          started_at: Date.now() / 1000 - 2,
+          finished_at: Date.now() / 1000,
+          duration_ms: 3200,
+          status: 'done',
+          query: '这周我干嘛了？',
+          query_chars: 7,
+          model: 'e2e-model',
+          scope: 'kb',
+          planner_source: 'llm',
+          planner_ms: 1200,
+          planner_queries: 2,
+          events: [
+            {
+              at: 0.05,
+              kind: 'understand',
+              name: '理解请求',
+              ms: 50,
+              ok: true,
+              detail: '识别为知识库问答',
+              output: { kb_ids: [kbId] },
+            },
+            {
+              at: 1.3,
+              kind: 'planner',
+              name: '检索规划',
+              ms: 1200,
+              ok: true,
+              detail: '大模型规划',
+              output: {
+                reason: '需要检索本周待办',
+                queries: ['本周待办', '完成情况'],
+                plan: [{ title: '检索待办' }],
+              },
+            },
+            {
+              at: 1.5,
+              kind: 'embedding',
+              name: '向量化查询',
+              ms: 180,
+              ok: true,
+              detail: '2 条查询向量',
+            },
+          ],
+        },
+      })
+    })
+
+    await page.setViewportSize({ width: 3840, height: 1400 })
+    await page.addInitScript((id) => {
+      localStorage.setItem('kiwi.kb.edit', id as string)
+    }, kbId)
+    await page.goto('/chat', { waitUntil: 'networkidle' })
+
+    const uiScale = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue('--ui-scale').trim(),
+    )
+    expect(Number(uiScale)).toBeGreaterThan(1)
+
+    const input = page.locator('[aria-label="输入问题"]')
+    await expect(input).toBeVisible({ timeout: 30_000 })
+    await input.fill('这周我干嘛了？')
+    await input.press('Enter')
+    await expect(page.getByText('这是 4K 连线测试回答。')).toBeVisible({ timeout: 10_000 })
+
+    await page.getByRole('button', { name: 'Agent 流转' }).first().click()
+    const dialog = page.getByRole('dialog', { name: 'Agent 流转详情' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('.vue-flow__node')).not.toHaveCount(0)
+    await expect(dialog.locator('.vue-flow__edge line')).not.toHaveCount(0)
+
+    const geometry = await dialog.evaluate((root) => {
+      const rect = (el: Element) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+      }
+      const byLeft = (items: ReturnType<typeof rect>[]) =>
+        items.sort((a, b) => a.left - b.left)
+      return {
+        nodes: byLeft(Array.from(root.querySelectorAll('.vue-flow__node')).map(rect)),
+        lines: byLeft(Array.from(root.querySelectorAll('.vue-flow__edge line')).map(rect)),
+        arrows: byLeft(Array.from(root.querySelectorAll('.vue-flow__edge polygon')).map(rect)),
+      }
+    })
+    expect(geometry.nodes.length).toBeGreaterThanOrEqual(3)
+    expect(geometry.lines.length).toBe(geometry.nodes.length - 1)
+    for (let i = 0; i < geometry.lines.length; i += 1) {
+      const line = geometry.lines[i]
+      const sourceRight = geometry.nodes[i].right
+      const targetLeft = geometry.nodes[i + 1].left
+      // 线身应从源节点右缘出发，延伸到目标节点左缘附近，而不是反向或悬空。
+      expect(Math.abs(line.left - sourceRight)).toBeLessThan(18)
+      expect(line.right).toBeGreaterThan(line.left)
+      expect(line.right).toBeGreaterThan(targetLeft - 26)
+      expect(line.right).toBeLessThan(targetLeft + 2)
+      const arrow = geometry.arrows[i]
+      expect(arrow.right).toBeGreaterThan(targetLeft - 6)
+    }
+  })
+})
+
 test.describe('问答发送幂等', () => {
   test('会话创建期间连续按发送只发送一次', async ({ page }) => {
     const sessionId = randomUUID()

@@ -87,6 +87,7 @@ watch(
 )
 
 const answered = computed(() => props.result !== null)
+const isAnki = computed(() => !!props.question.deck)
 const qtype = computed<QuestionType>(() => props.question.question_type || 'single_choice')
 const isChoice = computed(() =>
   ['single_choice', 'multiple_choice', 'true_false'].includes(qtype.value),
@@ -203,6 +204,7 @@ function submit() {
 }
 
 const confidenceMeta = computed(() => {
+  if (isAnki.value) return { text: 'Anki 牌组', cls: 'bg-kiwi-100/80 text-kiwi-700', icon: 'layers' }
   const level = (props.result?.confidence_level || props.question.confidence_level || 'unverified')
   if (level === 'verified') return { text: '来源已核查', cls: 'bg-emerald-100/80 text-emerald-700', icon: 'check' }
   if (level === 'disputed') return { text: '来源存疑', cls: 'bg-rose-100/80 text-rose-700', icon: 'alert' }
@@ -259,7 +261,8 @@ onBeforeUnmount(() => {
             <template v-else-if="isFill">填空 · 按要点匹配</template>
             <template v-else-if="isSubjective">主观题 · 按评分维度判分</template>
             <template v-else>单选 · 四选一</template>
-            <template v-if="question.cite_title"> · {{ question.cite_title }}</template>
+            <template v-if="question.deck"> · {{ question.deck }}</template>
+            <template v-else-if="question.cite_title"> · {{ question.cite_title }}</template>
           </p>
         </div>
       </div>
@@ -556,7 +559,7 @@ onBeforeUnmount(() => {
       <!-- 操作区 -->
       <div class="flex flex-wrap items-center gap-2">
         <button
-          v-if="sources.length === 0 && result!.confidence_level !== 'verified'"
+          v-if="!isAnki && sources.length === 0 && result!.confidence_level !== 'verified'"
           class="kiwi-btn-ghost !text-xs !py-1.5"
           title="用联网搜索核对本题来源"
           @click="emit('verify')"

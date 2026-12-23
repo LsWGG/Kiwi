@@ -69,7 +69,7 @@ const isBuiltinKb = computed(
   () => kbs.kbs.find((kb) => kb.id === props.note.kb_id)?.is_builtin === true,
 )
 const pagePrefs = computed(() =>
-  resolvePagePrefs(props.note.props_json?.page_prefs, isBuiltinKb.value ? 'full' : 'standard'),
+  resolvePagePrefs(props.note.props_json?.page_prefs, isBuiltinKb.value ? 'full' : 'wide'),
 )
 
 /** DOCX 段落级排版：编辑器回传、随自动保存写入 props_json.paragraph_formats。 */

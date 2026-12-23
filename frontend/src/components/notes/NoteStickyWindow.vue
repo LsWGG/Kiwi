@@ -87,9 +87,29 @@ const textKind = computed(() => ['doc', 'import', 'link'].includes(kind.value))
 const structuredKind = computed(() =>
   ['sheet', 'database', 'canvas', 'notebook'].includes(kind.value),
 )
-const canEdit = computed(() => textKind.value && !locked.value)
 const title = computed(() => note.value?.title || props.win.title || '无标题')
 const emptyBody = computed(() => !(note.value?.body_md || '').trim())
+
+// ---------- 链接笔记：书签卡片 / 正文 / 内嵌网页 ----------
+const link = computed<Record<string, any>>(() => {
+  const raw = note.value?.props_json?.link
+  return raw && typeof raw === 'object' ? (raw as Record<string, any>) : {}
+})
+const isLink = computed(() => kind.value === 'link')
+const isEmbedLink = computed(() => isLink.value && link.value.embed === true)
+const canEdit = computed(() => textKind.value && !locked.value && !isEmbedLink.value)
+const linkUrl = computed(() => String(link.value.final_url || link.value.url || ''))
+const linkSite = computed(() => {
+  const site = String(link.value.site || '').trim()
+  if (site) return site
+  try {
+    return new URL(linkUrl.value).host
+  } catch {
+    return '外部链接'
+  }
+})
+const linkFetchFailed = computed(() => link.value.fetch_status === 'failed')
+const linkReadonly = computed(() => !!note.value?.props_json?.readonly)
 const savingLabel = computed(() => {
   if (saving.value) return '保存中…'
   return dirty.value ? '未保存' : '已保存'
@@ -397,6 +417,84 @@ onBeforeUnmount(() => {
             placeholder="写点什么…支持 Markdown"
             @pointerdown.stop
           />
+          <!-- 链接笔记 · 内嵌网页 -->
+          <div v-else-if="isEmbedLink" class="flex h-full min-h-0 flex-col">
+            <iframe
+              v-if="linkUrl"
+              :key="linkUrl"
+              :src="linkUrl"
+              class="min-h-0 w-full flex-1 border-0 bg-white"
+              title="内嵌网页"
+              referrerpolicy="no-referrer"
+              allow="clipboard-read; clipboard-write; fullscreen"
+            />
+            <div v-else class="grid flex-1 place-items-center px-4 text-center text-[11.5px] text-slate-400">
+              链接缺少网页地址
+            </div>
+            <div
+              v-if="linkUrl"
+              class="shrink-0 border-t border-slate-100 px-3 py-1 text-[9.5px] text-slate-400"
+            >
+              部分网站禁止内嵌，空白时请在主窗口或新窗口打开。
+            </div>
+          </div>
+          <!-- 链接笔记 · 书签卡片 + 抓取正文 -->
+          <div v-else-if="isLink" class="pb-3">
+            <div class="mx-3 mt-3 rounded-xl border border-slate-200/70 bg-gradient-to-br from-white/95 to-kiwi-50/60 p-3 shadow-soft">
+              <div class="flex items-start gap-2.5">
+                <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-200/70 bg-white text-sky-500">
+                  <KiwiIcon name="link2" :size="14" />
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5">
+                    <span class="truncate text-[10.5px] font-medium text-slate-500">{{ linkSite }}</span>
+                    <span
+                      v-if="linkFetchFailed || linkReadonly"
+                      class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1 py-px text-[8.5px] text-amber-600"
+                    >
+                      仅书签
+                    </span>
+                  </div>
+                  <a
+                    v-if="linkUrl"
+                    :href="linkUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="mt-0.5 flex items-center gap-1 text-[12.5px] font-medium text-slate-700 transition-colors hover:text-kiwi-700"
+                  >
+                    <span class="truncate">{{ title || linkUrl }}</span>
+                    <KiwiIcon name="external" :size="10" class="shrink-0 text-slate-400" />
+                  </a>
+                  <p v-if="linkUrl" class="mt-0.5 truncate text-[9.5px] text-slate-400">{{ linkUrl }}</p>
+                </div>
+              </div>
+              <p
+                v-if="link.excerpt && emptyBody"
+                class="mt-2 line-clamp-3 text-[11.5px] leading-relaxed text-slate-500"
+              >
+                {{ link.excerpt }}
+              </p>
+              <p
+                v-if="linkFetchFailed"
+                class="mt-2 flex items-start gap-1.5 text-[10.5px] leading-relaxed text-amber-600"
+              >
+                <KiwiIcon name="alert" :size="11" class="mt-0.5 shrink-0" />
+                {{ link.fetch_error || '网页抓取失败，已保存为书签。' }}
+              </p>
+            </div>
+            <!-- MarkdownView 是 fragment 根节点，class 需由外层容器承载 -->
+            <div v-if="!emptyBody" class="sticky-preview px-4 py-3">
+              <MarkdownView :content="note?.body_md || ''" plugins />
+            </div>
+            <div v-else class="px-4 py-6 text-center">
+              <p class="text-[11.5px] text-slate-400">
+                {{ linkReadonly ? '只读书签，未保存正文' : '没有抓取到正文' }}
+              </p>
+              <p class="mt-0.5 text-[10px] text-slate-400">
+                可点击右上角「在主窗口打开」查看完整链接页
+              </p>
+            </div>
+          </div>
           <div v-else-if="emptyBody" class="grid h-full place-items-center px-4 text-center">
             <div>
               <p class="text-[11.5px] text-slate-400">这篇笔记还没有正文</p>

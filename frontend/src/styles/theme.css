@@ -649,6 +649,14 @@ html[data-kiwi-theme-custom='true'] body .editor-sheet {
     0 46px 90px -56px rgb(0 0 0 / 0.55);
 }
 
+/* 用户在「页面设置」显式挑选的纸张背景优先于主题纸张与纹理；
+   提高特异性以压过主题插件对 .editor-sheet 的 !important 装饰。 */
+html[data-kiwi-theme-custom='true'] body .kiwi-editor .editor-sheet.kiwi-paper-custom,
+html body .kiwi-editor .editor-sheet.kiwi-paper-custom {
+  background-color: var(--kiwi-paper-bg) !important;
+  background-image: none !important;
+}
+
 html[data-kiwi-theme-custom='true'] .kiwi-editor:not(.kiwi-editor-docx) .editor-sheet::before {
   background: linear-gradient(
     90deg,

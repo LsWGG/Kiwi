@@ -45,6 +45,10 @@ ILINK_BASE = "https://ilinkai.weixin.qq.com"
 CHANNEL_VERSION = "1.0.2"
 LOGIN_TIMEOUT_SECONDS = 600
 CONFIRM_TTL_SECONDS = 15 * 60
+# getupdates 返回 -14（session timeout）时通过 notifyStart 重建长轮询会话，
+# 不要求重新扫码；恢复失败按指数退避重试，避免频繁请求微信。
+SESSION_RECOVERY_DELAY_SECONDS = 5.0
+SESSION_RECOVERY_BACKOFF_MAX_SECONDS = 300.0
 MAX_HISTORY_MESSAGES = 12
 MAX_TEXT_CHARS = 1800
 DEDUPE_LIMIT = 200
@@ -61,6 +65,24 @@ HELP_TEXT = """ClawBot 指令：
 
 def _now() -> float:
     return time.time()
+
+
+def _api_error_code(data: dict[str, Any]) -> Any:
+    """返回 iLink 响应中第一个非 0 的错误码（兼容 ret / errcode）。"""
+    for key in ("ret", "errcode"):
+        value = data.get(key)
+        if value not in (None, 0, "0"):
+            return value
+    return None
+
+
+def _is_session_expired(data: dict[str, Any]) -> bool:
+    """iLink 会话过期（如 errcode=-14 / session timeout）需重新扫码。"""
+    code = _api_error_code(data)
+    if code in (-14, "-14"):
+        return True
+    message = str(data.get("errmsg") or data.get("err_msg") or "").lower()
+    return "session timeout" in message or "session expired" in message
 
 
 def _today() -> str:
@@ -95,6 +117,7 @@ def _default_store() -> dict[str, Any]:
         "get_updates_buf": "",
         "typing": {},
         "warning_sent_at": 0,
+        "reminders": False,
     }
 
 
@@ -320,20 +343,24 @@ class WeChatChannel:
         params: dict[str, Any] | None = None,
         auth: bool = True,
         base_url: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         client = await self._ensure_http()
         url = f"{(base_url or self._base_url or ILINK_BASE).rstrip('/')}/{path}"
         headers = _headers(self._token if auth else "")
+        kwargs: dict[str, Any] = {}
+        if timeout is not None:
+            kwargs["timeout"] = timeout
         response = await client.request(
-            method, url, json=json_body, params=params, headers=headers
+            method, url, json=json_body, params=params, headers=headers, **kwargs
         )
         try:
             data = response.json()
         except Exception:  # noqa: BLE001
             data = {"raw": response.text[:500]}
         if isinstance(data, dict):
-            ret = data.get("ret", data.get("errcode"))
-            if ret not in (None, 0, "0"):
+            ret = _api_error_code(data)
+            if ret is not None and not _is_session_expired(data):
                 logger.warning("微信 iLink 返回异常（%s）：%s", path, str(data)[:300])
         return data if isinstance(data, dict) else {}
 
@@ -365,10 +392,19 @@ class WeChatChannel:
             },
         )
 
+    async def _notify_start(self) -> dict[str, Any]:
+        """告知 iLink 客户端已启动，建立/重建 getupdates 长轮询会话。"""
+        return await self._request(
+            "POST",
+            "ilink/bot/msg/notifystart",
+            json_body={"base_info": {"channel_version": CHANNEL_VERSION}},
+            timeout=10.0,
+        )
+
     async def _send_message(
         self, sender: str, context_token: str, text: str
     ) -> bool:
-        if not text.strip() or not sender or not context_token:
+        if not self._token or not text.strip() or not sender or not context_token:
             return False
         ok = True
         for index, part in enumerate(_split_text(text)):
@@ -387,8 +423,14 @@ class WeChatChannel:
             data = await self._request(
                 "POST", "ilink/bot/sendmessage", json_body=payload
             )
-            ret = data.get("ret", data.get("errcode"))
-            if ret not in (None, 0, "0"):
+            if _is_session_expired(data):
+                # 长轮询会话超时由 worker 调用 notifyStart 恢复；发送通道仍保留
+                # 有效 token，这里只把本次发送标记为失败（由上层排队）。
+                logger.warning("微信消息发送返回会话超时（-14），保留登录态并稍后重试")
+                ok = False
+                break
+            ret = _api_error_code(data)
+            if ret is not None:
                 ok = False
                 logger.warning("微信消息发送被拒绝（第 %s 段）：%s", index + 1, data)
         return ok
@@ -552,21 +594,67 @@ class WeChatChannel:
 
     # ------------------------------------------------------------ worker
 
+    async def _start_poll_session(self) -> None:
+        """建立长轮询会话；启动失败时仍尝试 getupdates，由 -14 恢复流程接手。"""
+        if not self._token:
+            return
+        try:
+            result = await self._notify_start()
+            code = _api_error_code(result)
+            if code is not None:
+                logger.debug("微信启动 notifyStart 返回异常：%s", code)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("微信启动 notifyStart 失败：%s", exc)
+
     async def _worker_loop(self) -> None:
         failures = 0
-        while True:
-            if not self._token:
-                await asyncio.sleep(5)
-                continue
+        session_retries = 0
+        await self._start_poll_session()
+        while self._token:
             try:
                 data = await self.store.read()
                 buf = str(data.get("get_updates_buf") or "")
                 result = await self._get_updates(buf)
-                ret = result.get("ret", result.get("errcode"))
-                if ret not in (None, 0, "0"):
-                    # 令牌失效等业务错误不能当成功：否则会无间隔地重新拉取，
+                if _is_session_expired(result):
+                    # -14 表示服务端长轮询会话超时，不代表 bot_token 失效，
+                    # 通常无需重新扫码；调用 notifyStart 重建会话并按指数退避。
+                    wait = min(
+                        SESSION_RECOVERY_BACKOFF_MAX_SECONDS,
+                        SESSION_RECOVERY_DELAY_SECONDS
+                        * (2 ** min(session_retries, 6)),
+                    )
+                    session_retries += 1
+                    if session_retries == 1:
+                        logger.warning(
+                            "微信 getupdates 会话超时（-14），通过 notifyStart 重建长轮询会话"
+                        )
+                    else:
+                        logger.debug(
+                            "微信 getupdates 仍会话超时，第 %s 次重建（%s 秒后重试）",
+                            session_retries,
+                            wait,
+                        )
+                    try:
+                        started = await self._notify_start()
+                        start_code = _api_error_code(started)
+                    except Exception as exc:  # noqa: BLE001
+                        start_code = str(exc) or "notifyStart 失败"
+                    if start_code is not None and session_retries in (1, 5):
+                        logger.warning(
+                            "微信 notifyStart 返回异常（%s），%s 秒后重试",
+                            start_code,
+                            wait,
+                        )
+                    await asyncio.sleep(wait)
+                    continue
+                ret = _api_error_code(result)
+                if ret is not None:
+                    # 其他业务错误不能当成功：否则会无间隔地重新拉取，
                     # 既刷日志也会占用 CPU。抛给外层统一退避重试。
                     raise RuntimeError(f"getupdates 返回异常：{ret}")
+                if session_retries:
+                    logger.info("微信长轮询会话已恢复")
+                    session_retries = 0
                 # 成功拉取说明 bot_token 仍然有效；用它续期，避免“还能用却一直
                 # 提示重新扫码”。真正失效时 activity 停止更新，到期提醒恢复。
                 self._last_activity_at = _now()
@@ -1009,6 +1097,40 @@ class WeChatChannel:
         except Exception:  # noqa: BLE001
             logger.warning("微信回复发送失败", exc_info=True)
             return False
+
+    async def reminder_state(self) -> dict[str, Any]:
+        """学习提醒投递状态：是否开启 ClawBot 通知、是否已连接、是否有联系人。"""
+        data = await self.store.read()
+        primary = self._primary_sender(data)
+        connected = bool(
+            settings.wechat_enabled and data.get("enabled") and self._token
+        )
+        return {
+            "enabled": bool(data.get("reminders")),
+            "connected": connected,
+            "has_contact": bool(primary),
+            "ready": bool(connected and primary),
+        }
+
+    async def set_reminders_enabled(self, enabled: bool) -> dict[str, Any]:
+        def save(state):
+            state["reminders"] = bool(enabled)
+
+        await self.store.update(save)
+        return await self.reminder_state()
+
+    async def send_reminder(self, text: str) -> bool:
+        """把学习提醒通过 ClawBot 发给主联系人；窗口过期时排队等待补发。"""
+        if not settings.wechat_enabled or not self._token:
+            return False
+        data = await self.store.read()
+        if not data.get("enabled") or not data.get("reminders"):
+            return False
+        sender = self._primary_sender(data)
+        if not sender:
+            return False
+        await self.send_proactive(sender, text)
+        return True
 
     async def send_proactive(self, sender: str, text: str) -> bool:
         """主动推送；窗口过期时排队，等下次互动补发。"""

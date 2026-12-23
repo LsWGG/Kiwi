@@ -86,7 +86,7 @@ const wide = computed(() =>
 
 const pagePrefs = computed<SharedPagePrefs>(() => data.value?.page_prefs || {})
 const pageWidth = computed(
-  () => PAGE_WIDTHS[String(pagePrefs.value.width || 'standard')] || PAGE_WIDTHS.standard,
+  () => PAGE_WIDTHS[String(pagePrefs.value.width || 'wide')] || PAGE_WIDTHS.wide,
 )
 const pageBackground = computed(
   () => PAGE_BACKGROUNDS[String(pagePrefs.value.background || 'white')] || '#ffffff',

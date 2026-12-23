@@ -47,6 +47,8 @@ export interface Question {
   web_sources: Array<{ title: string; url: string; snippet?: string; provider?: string }>
   confidence_level: 'verified' | 'unverified' | 'disputed'
   multiple: boolean
+  /** 导入的 Anki 牌组名；普通出题 / 仿真考试为空 */
+  deck?: string | null
 }
 
 export interface DrillAnswerPayload {
@@ -190,9 +192,32 @@ export interface ActiveSession {
   size: number
   /** 离开时未作答的题目；恢复会话时优先展示 */
   question?: Question | null
+  /** Anki 牌组练习会话对应的牌组名 */
+  deck?: string | null
 }
 
-export type StudyMode = 'drill' | 'review'
+export type StudyMode = 'drill' | 'review' | 'anki'
+
+export interface AnkiDeck {
+  name: string
+  count: number
+  types: Record<string, number>
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface AnkiCard {
+  id: string
+  deck: string
+  question: string
+  question_type: QuestionType
+  options: string[]
+  answer: string
+  explanation: string
+  tags: string[]
+  difficulty: 'basic' | 'medium' | 'hard'
+  created_at?: string | null
+}
 
 /** 主观题评分维度定义（模板配置，不含单次作答得分）。 */
 export interface ScoringDimension {
@@ -449,10 +474,14 @@ export const useStudyStore = defineStore('study', () => {
 
   const sessionId = ref<string | null>(null)
   const sessionMode = ref<StudyMode>('drill')
+  const sessionDeck = ref<string | null>(null)
   const currentQuestion = ref<Question | null>(null)
   const questionLoading = ref(false)
   const lastResult = ref<AnswerResult | null>(null)
   const sessionSize = ref(10)
+
+  const ankiDecks = ref<AnkiDeck[]>([])
+  const ankiDecksLoading = ref(false)
 
   const dueReviews = ref<ReviewItem[]>([])
   const dueLoading = ref(false)
@@ -498,6 +527,7 @@ export const useStudyStore = defineStore('study', () => {
   function resetSession() {
     sessionId.value = null
     sessionMode.value = 'drill'
+    sessionDeck.value = null
     currentQuestion.value = null
     lastResult.value = null
     answered.value = []
@@ -627,6 +657,7 @@ export const useStudyStore = defineStore('study', () => {
       }>(`/study/sessions?${query.toString()}`, { method: 'POST', kbId: kbId() })
       sessionId.value = res.session_id
       sessionMode.value = res.mode || mode
+      sessionDeck.value = null
       sessionSize.value = res.size || 10
       currentQuestion.value = res.question
       lastResult.value = null
@@ -639,6 +670,44 @@ export const useStudyStore = defineStore('study', () => {
         answered_count: 0,
         correct_count: 0,
         size: sessionSize.value,
+      }
+    } catch (e: any) {
+      error.value = e.message
+      throw e
+    } finally {
+      questionLoading.value = false
+    }
+  }
+
+  async function startAnkiDrill(deck: string) {
+    if (!kbId()) return
+    questionLoading.value = true
+    error.value = null
+    try {
+      const query = new URLSearchParams({ mode: 'anki', deck })
+      const res = await request<{
+        session_id: string
+        mode: StudyMode
+        size: number
+        question: Question
+        deck?: string | null
+      }>(`/study/sessions?${query.toString()}`, { method: 'POST', kbId: kbId() })
+      sessionId.value = res.session_id
+      sessionMode.value = 'anki'
+      sessionDeck.value = res.deck || deck
+      sessionSize.value = res.size || 10
+      currentQuestion.value = res.question
+      lastResult.value = null
+      answered.value = []
+      answeredCount.value = 0
+      correctCount.value = 0
+      activeSession.value = {
+        session_id: res.session_id,
+        mode: 'anki',
+        answered_count: 0,
+        correct_count: 0,
+        size: sessionSize.value,
+        deck: sessionDeck.value,
       }
     } catch (e: any) {
       error.value = e.message
@@ -661,6 +730,7 @@ export const useStudyStore = defineStore('study', () => {
       }>('/study/sessions/weak', { method: 'POST', kbId: kbId() })
       sessionId.value = res.session_id
       sessionMode.value = res.mode || 'drill'
+      sessionDeck.value = null
       sessionSize.value = res.size || 10
       currentQuestion.value = res.question
       lastResult.value = null
@@ -748,6 +818,7 @@ export const useStudyStore = defineStore('study', () => {
     })
     sessionId.value = null
     sessionMode.value = 'drill'
+    sessionDeck.value = null
     currentQuestion.value = null
     activeSession.value = null
     void loadDueReviews()
@@ -875,12 +946,71 @@ export const useStudyStore = defineStore('study', () => {
     if (!kbId()) throw new Error('未选择知识库')
     const form = new FormData()
     form.append('file', file)
-    return upload<{
+    const result = await upload<{
       imported: number
       skipped: number
       media_files: number
       decks: string[]
     }>('/study/import/anki', form, kbId())
+    void loadAnkiDecks()
+    return result
+  }
+
+  async function loadAnkiDecks() {
+    if (!kbId()) return
+    ankiDecksLoading.value = true
+    error.value = null
+    try {
+      ankiDecks.value = await request<AnkiDeck[]>('/study/anki/decks', { kbId: kbId() })
+    } catch (e: any) {
+      error.value = e.message
+    } finally {
+      ankiDecksLoading.value = false
+    }
+  }
+
+  async function listAnkiCards(deck: string, limit = 200, offset = 0) {
+    if (!kbId()) throw new Error('未选择知识库')
+    const query = new URLSearchParams({
+      deck,
+      limit: String(limit),
+      offset: String(offset),
+    })
+    return request<AnkiCard[]>(`/study/anki/decks/cards?${query.toString()}`, {
+      kbId: kbId(),
+    })
+  }
+
+  async function renameAnkiDeck(deck: string, name: string) {
+    if (!kbId()) throw new Error('未选择知识库')
+    const result = await request<{ deck: string; updated: number }>('/study/anki/decks', {
+      method: 'PATCH',
+      kbId: kbId(),
+      body: JSON.stringify({ deck, name }),
+    })
+    await loadAnkiDecks()
+    return result
+  }
+
+  async function deleteAnkiDeck(deck: string) {
+    if (!kbId()) throw new Error('未选择知识库')
+    const query = new URLSearchParams({ deck })
+    const result = await request<{ deck: string; deleted: number }>(
+      `/study/anki/decks?${query.toString()}`,
+      { method: 'DELETE', kbId: kbId() },
+    )
+    await loadAnkiDecks()
+    return result
+  }
+
+  async function deleteAnkiCard(questionId: string) {
+    if (!kbId()) throw new Error('未选择知识库')
+    const result = await request<{ id: string; deck: string; deleted: number }>(
+      `/study/anki/cards/${questionId}`,
+      { method: 'DELETE', kbId: kbId() },
+    )
+    await loadAnkiDecks()
+    return result
   }
 
   async function loadActiveSession() {
@@ -902,6 +1032,7 @@ export const useStudyStore = defineStore('study', () => {
     if (!active) return false
     sessionId.value = active.session_id
     sessionMode.value = active.mode
+    sessionDeck.value = active.deck || null
     sessionSize.value = active.size || 10
     answered.value = []
     answeredCount.value = active.answered_count
@@ -1203,6 +1334,7 @@ export const useStudyStore = defineStore('study', () => {
     masteryCoverage.value = 0
     dueReviews.value = []
     activeSession.value = null
+    ankiDecks.value = []
     templates.value = []
     mockExams.value = []
     mockExam.value = null
@@ -1218,10 +1350,19 @@ export const useStudyStore = defineStore('study', () => {
     profileLoading,
     sessionId,
     sessionMode,
+    sessionDeck,
     currentQuestion,
     questionLoading,
     lastResult,
     sessionSize,
+    ankiDecks,
+    ankiDecksLoading,
+    loadAnkiDecks,
+    listAnkiCards,
+    renameAnkiDeck,
+    deleteAnkiDeck,
+    deleteAnkiCard,
+    startAnkiDrill,
     dueReviews,
     dueLoading,
     nextDueAt,

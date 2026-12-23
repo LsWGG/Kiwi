@@ -372,7 +372,7 @@ export function resolveDocxPrefs(raw: unknown): DocxPrefs {
 // ---------- 普通模式的页面偏好（随笔记 props_json.page_prefs 持久化） ----------
 
 export type PageWidth = 'standard' | 'wide' | 'full'
-export type PageBackground = 'white' | 'warm' | 'gray' | 'green'
+export type PageBackground = 'theme' | 'white' | 'warm' | 'gray' | 'green'
 
 export interface PagePrefs {
   width: PageWidth
@@ -382,10 +382,10 @@ export interface PagePrefs {
 }
 
 export const DEFAULT_PAGE_PREFS: PagePrefs = {
-  width: 'standard',
+  width: 'wide',
   fontSize: 15,
   lineHeight: 1.8,
-  background: 'white',
+  background: 'theme',
 }
 
 export const PAGE_WIDTHS: { id: PageWidth; label: string; max: number }[] = [
@@ -398,6 +398,7 @@ export const PAGE_FONT_SIZES = [14, 15, 16, 17]
 export const PAGE_LINE_HEIGHTS = [1.6, 1.8, 2]
 
 export const PAGE_BACKGROUNDS: { id: PageBackground; label: string; color: string }[] = [
+  { id: 'theme', label: '跟随主题', color: '' },
   { id: 'white', label: '纯白', color: '#ffffff' },
   { id: 'warm', label: '米色', color: '#fbf7ee' },
   { id: 'gray', label: '浅灰', color: '#f8fafc' },
@@ -409,7 +410,7 @@ export function pageBackgroundColor(background: PageBackground): string {
 }
 
 export function pageWidthMax(width: PageWidth): number {
-  return PAGE_WIDTHS.find((w) => w.id === width)?.max ?? 800
+  return PAGE_WIDTHS.find((w) => w.id === width)?.max ?? 980
 }
 
 /** `fallbackWidth` 供内置演示库等场景指定默认纸宽；显式设置仍然优先。 */
@@ -431,6 +432,7 @@ export function resolvePagePrefs(
       ? value.lineHeight
       : DEFAULT_PAGE_PREFS.lineHeight
   const background: PageBackground =
+    value.background === 'theme' ||
     value.background === 'warm' ||
     value.background === 'gray' ||
     value.background === 'green' ||

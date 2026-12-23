@@ -182,7 +182,7 @@ onMounted(reload)
     </div>
 
     <!-- 加载中 -->
-    <div v-if="study.mistakesLoading" class="grid md:grid-cols-2 gap-3">
+    <div v-if="study.mistakesLoading" class="grid md:grid-cols-2 2xl:grid-cols-3 gap-3">
       <div v-for="i in 4" :key="i" class="kiwi-card p-4 space-y-2">
         <div class="h-3 rounded bg-slate-200/60 animate-pulse w-3/4" />
         <div class="h-2.5 rounded bg-slate-200/40 animate-pulse w-1/2" />
@@ -203,7 +203,7 @@ onMounted(reload)
     />
 
     <!-- 错题列表 -->
-    <div v-else class="grid md:grid-cols-2 gap-3">
+    <div v-else class="grid md:grid-cols-2 2xl:grid-cols-3 gap-3">
       <div v-for="m in filtered" :key="m.attempt_id" class="kiwi-card p-4 flex flex-col">
         <div class="flex items-start gap-2 mb-2">
           <div class="flex-1 min-w-0">

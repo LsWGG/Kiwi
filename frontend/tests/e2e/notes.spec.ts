@@ -44,6 +44,53 @@ test.describe('笔记工作区', () => {
     await expect(page.getByRole('button', { name: '全屏阅读' })).toBeVisible()
   })
 
+  test('超长笔记轻量阅读铺纸底，笔记信息文字清晰', async ({
+    page,
+    kb,
+    notesApi,
+    api,
+  }) => {
+    const longBody = `# 长文测试\n\n${'这是一段用于测试超长正文轻量阅读模式的文字。'.repeat(6200)}`
+    const note = await notesApi.createNote({
+      title: 'E2E 超长阅读',
+      body_md: longBody,
+    })
+    const opened = await api.patch(`/api/notes/${note.id}?kb_id=${kb.id}`, {
+      data: { view_mode: 'read' },
+    })
+    expect(opened.status(), await opened.text()).toBe(200)
+    await openWorkspace(page, kb.id, `/notes/${note.id}`)
+
+    const sheet = page.locator('.note-reading-sheet')
+    await expect(sheet).toBeVisible({ timeout: 60_000 })
+    await expect(sheet).toContainText('长文测试')
+    await expect(sheet.getByText(/已启用轻量阅读模式/)).toBeVisible()
+    const sheetBg = await sheet.evaluate((el) => getComputedStyle(el).backgroundColor)
+    const sheetNums = (sheetBg.match(/[\d.]+/g) || []).map(Number)
+    expect(sheetNums.length >= 4 ? sheetNums[3] : 1).toBe(1)
+
+    await page.getByTitle('笔记信息（Ctrl/⌘ + I）').click()
+    const panel = page.locator('.note-info-panel')
+    await expect(panel).toBeVisible()
+    const info = await panel.evaluate((el) => {
+      const title = el.querySelector('.info-title')
+      const dt = el.querySelector('.info-row dt')
+      const dd = el.querySelector('.info-row dd')
+      return {
+        bg: getComputedStyle(el).backgroundColor,
+        titleColor: title ? getComputedStyle(title).color : '',
+        dtColor: dt ? getComputedStyle(dt).color : '',
+        ddColor: dd ? getComputedStyle(dd).color : '',
+      }
+    })
+    const bgNums = (info.bg.match(/[\d.]+/g) || []).map(Number)
+    const alpha = bgNums.length >= 4 ? bgNums[3] : 1
+    expect(alpha).toBeGreaterThanOrEqual(0.9)
+    expect(info.titleColor).toBe('rgb(71, 85, 105)')
+    expect(info.dtColor).toBe('rgb(100, 116, 139)')
+    expect(info.ddColor).toBe('rgb(30, 41, 59)')
+  })
+
   test('目录树：双击打开贴一贴浮窗，右键菜单只有一个「移动到分组」', async ({
     page,
     kb,
@@ -69,6 +116,125 @@ test.describe('笔记工作区', () => {
     await row.click({ button: 'right' })
     await expect(page.getByText('移动到分组', { exact: true })).toHaveCount(1)
     await page.keyboard.press('Escape')
+  })
+
+  test('页面设置的纸张背景在自定义主题下仍生效', async ({ page, kb, notesApi }) => {
+    const note = await notesApi.createNote({
+      title: 'E2E 纸张背景',
+      body_md: '# 纸张背景\n\n正文。',
+    })
+    await openWorkspace(page, kb.id, `/notes/${note.id}`)
+    await expect(page.locator('.ProseMirror').first()).toBeVisible()
+
+    // 模拟主题插件对 .editor-sheet 的 !important 纸张样式。
+    await page.evaluate(() => {
+      document.documentElement.dataset.kiwiTheme = 'e2e-theme'
+      document.documentElement.dataset.kiwiThemeCustom = 'true'
+    })
+    await page.addStyleTag({
+      content:
+        "html[data-kiwi-theme='e2e-theme'][data-kiwi-theme-custom='true'] body .editor-sheet { background-color: rgb(250 244 228) !important; background-image: linear-gradient(red, red) !important; }",
+    })
+    const sheet = page.locator('.editor-sheet').first()
+    const sheetBg = () => sheet.evaluate((el) => getComputedStyle(el).backgroundColor)
+    await expect.poll(sheetBg).toBe('rgb(250, 244, 228)')
+
+    await page.getByTitle('页面设置').first().click()
+    const settings = page.locator('aside[aria-label="页面设置"]')
+    await expect(settings).toBeVisible()
+    const bgSection = settings.locator('section').filter({ hasText: '纸张背景' })
+    await bgSection.locator('button.kiwi-select-trigger').click()
+    await page.getByRole('option', { name: '护眼绿' }).click()
+    await expect(sheet).toHaveClass(/kiwi-paper-custom/)
+    await expect.poll(sheetBg).toBe('rgb(204, 232, 207)')
+    expect(await sheet.evaluate((el) => getComputedStyle(el).backgroundImage)).toBe('none')
+
+    // 切回「跟随主题」后重新交给主题纸张。
+    await bgSection.locator('button.kiwi-select-trigger').click()
+    await page.getByRole('option', { name: '跟随主题' }).click()
+    await expect(sheet).not.toHaveClass(/kiwi-paper-custom/)
+    await expect.poll(sheetBg).toBe('rgb(250, 244, 228)')
+  })
+
+  test('贴一贴：链接笔记展示书签卡片与内嵌网页', async ({ page, kb, notesApi }) => {
+    const bookmarkNote = await notesApi.createNote({ title: 'E2E 链接书签' })
+    const embedNote = await notesApi.createNote({ title: 'E2E 内嵌链接' })
+    const now = new Date().toISOString()
+    const bookmarkPayload = {
+      ...bookmarkNote,
+      kind: 'link',
+      title: '高项知识网络',
+      body_md: '',
+      view_mode: 'read',
+      props_json: {
+        link: {
+          url: 'https://example.com/network',
+          final_url: 'https://example.com/network',
+          site: 'example.com',
+          favicon: '',
+          excerpt: '高项知识网络书签摘要文字',
+          fetch_status: 'failed',
+          fetch_error: '网页抓取失败，已保存为书签。',
+          fetched_at: now,
+        },
+      },
+    }
+    const embedPayload = {
+      ...embedNote,
+      kind: 'link',
+      title: '内嵌示例页',
+      body_md: '',
+      view_mode: 'read',
+      props_json: {
+        link: {
+          url: 'https://example.com/embed',
+          final_url: 'https://example.com/embed',
+          site: 'example.com',
+          favicon: '',
+          excerpt: '',
+          fetch_status: 'ok',
+          fetch_error: null,
+          fetched_at: now,
+          embed: true,
+        },
+      },
+    }
+    await page.route(
+      new RegExp(`/api/notes/(${bookmarkNote.id}|${embedNote.id})(\\?.*)?$`),
+      async (route) => {
+        const url = route.request().url()
+        const payload = url.includes(bookmarkNote.id) ? bookmarkPayload : embedPayload
+        await route.fulfill({ json: payload })
+      },
+    )
+    await page.route('https://example.com/**', async (route) => {
+      await route.fulfill({
+        contentType: 'text/html',
+        body: '<html><body>embed ok</body></html>',
+      })
+    })
+    await openWorkspace(page, kb.id)
+
+    const bookmarkRow = page.locator(`[data-tree-row="note:${bookmarkNote.id}"]`)
+    await expect(bookmarkRow).toBeVisible()
+    await bookmarkRow.dblclick()
+    const sticky = page.locator('.sticky-window')
+    await expect(sticky).toHaveCount(1)
+    await expect(sticky).toContainText('高项知识网络')
+    await expect(sticky).toContainText('https://example.com/network')
+    await expect(sticky).toContainText('高项知识网络书签摘要文字')
+    await expect(sticky).toContainText('仅书签')
+    await expect(sticky).not.toContainText('这篇笔记还没有正文')
+    await sticky.getByTitle('关闭便签').click()
+    await expect(sticky).toHaveCount(0)
+
+    await page.locator(`[data-tree-row="note:${embedNote.id}"]`).dblclick()
+    await expect(sticky).toHaveCount(1)
+    await expect(sticky).toContainText('内嵌示例页')
+    await expect(sticky.locator('iframe')).toHaveAttribute('src', 'https://example.com/embed')
+    await expect(sticky).not.toContainText('这篇笔记还没有正文')
+    await sticky.getByTitle('关闭便签').click()
+    await expect(sticky).toHaveCount(0)
   })
 
   test('目录树：双击间隔内列表滚动，仍贴第一下命中的笔记', async ({ page, kb, notesApi }) => {

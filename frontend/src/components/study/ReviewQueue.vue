@@ -72,7 +72,7 @@ async function onAnkiFile(event: Event) {
     const result = await study.importAnki(file)
     if (result.imported) {
       toast.success(
-        `已导入 ${result.imported} 道题${result.skipped ? `，跳过 ${result.skipped} 道重复题` : ''}`,
+        `已导入 ${result.imported} 张卡片${result.skipped ? `，跳过 ${result.skipped} 张重复卡片` : ''}；可在「Anki 牌组」中练习与管理`,
       )
     } else {
       toast.info(`没有新题目，${result.skipped} 道题已在题库中`)

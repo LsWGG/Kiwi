@@ -28,6 +28,7 @@ RESOURCE_ROOT = BACKEND_ROOT / "app" / "resources" / "plugin_dev_kit"
 SOURCES = (
     (REPO_ROOT / "docs" / "PLUGIN_SPEC.md", RESOURCE_ROOT / "PLUGIN_SPEC.md"),
     (REPO_ROOT / "docs" / "THEME_SPEC.md", RESOURCE_ROOT / "THEME_SPEC.md"),
+    (REPO_ROOT / "docs" / "PET_SPEC.md", RESOURCE_ROOT / "PET_SPEC.md"),
     (
         REPO_ROOT / ".claude" / "skills" / "kiwi-plugin" / "SKILL.md",
         RESOURCE_ROOT / "skill" / "kiwi-plugin" / "SKILL.md",
@@ -36,9 +37,13 @@ SOURCES = (
         REPO_ROOT / ".claude" / "skills" / "kiwi-theme" / "SKILL.md",
         RESOURCE_ROOT / "skill" / "kiwi-theme" / "SKILL.md",
     ),
+    (
+        REPO_ROOT / ".claude" / "skills" / "kiwi-pet" / "SKILL.md",
+        RESOURCE_ROOT / "skill" / "kiwi-pet" / "SKILL.md",
+    ),
 )
 
-EXAMPLE_DIRS = ("plugins", "themes")
+EXAMPLE_DIRS = ("plugins", "themes", "pets")
 
 
 def _example_sources(subdir: str) -> list[tuple[Path, Path]]:

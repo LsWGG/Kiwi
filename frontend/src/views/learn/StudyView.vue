@@ -7,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useKbsStore } from '@/stores/kbs'
 import { useModeStore } from '@/stores/mode'
 import { useDesktopStore } from '@/stores/desktop'
+import { IS_DESKTOP } from '@/desktop/env'
 import { request } from '@/api/client'
 import {
   useStudyStore,
@@ -29,6 +30,7 @@ import LearnGraphPanel from '@/components/study/LearnGraphPanel.vue'
 import StudyPlanPanel from '@/components/study/StudyPlanPanel.vue'
 import WeeklyReportPanel from '@/components/study/WeeklyReportPanel.vue'
 import ReminderPanel from '@/components/study/ReminderPanel.vue'
+import AnkiDecksPanel from '@/components/study/AnkiDecksPanel.vue'
 import { toast } from '@/components/ui/toast'
 
 const kbs = useKbsStore()
@@ -46,6 +48,7 @@ const llmMissing = computed(
 type Pane =
   | 'review'
   | 'train'
+  | 'decks'
   | 'mock'
   | 'graph'
   | 'plan'
@@ -56,6 +59,7 @@ type Pane =
 const PANES: Pane[] = [
   'review',
   'train',
+  'decks',
   'mock',
   'graph',
   'plan',
@@ -63,6 +67,12 @@ const PANES: Pane[] = [
   'reminders',
   'mistakes',
   'profile',
+]
+
+const ANALYSIS_TABS: Array<{ key: Pane; label: string; icon: string }> = [
+  { key: 'plan', label: '学习计划', icon: 'calendar' },
+  { key: 'graph', label: '学习图谱', icon: 'graph' },
+  { key: 'report', label: '学习周报', icon: 'trendingUp' },
 ]
 
 function paneFromQuery(): Pane {
@@ -123,6 +133,7 @@ function goKbManager() {
 type TypeChoice = 'auto' | QuestionType
 const typeChoice = ref<TypeChoice>('auto')
 const trainMode = ref<StudyMode>('drill')
+const finishedDeck = ref<string | null>(null)
 const finishResult = ref<FinishResult | null>(null)
 const drillLoading = ref(false)
 const answerLoading = ref(false)
@@ -144,6 +155,7 @@ async function startTrain(mode: StudyMode = 'drill', topicSlug?: string) {
     return
   }
   finishResult.value = null
+  finishedDeck.value = null
   trainMode.value = mode
   drillLoading.value = true
   active.value = 'train'
@@ -184,6 +196,7 @@ async function startWeak() {
     return
   }
   finishResult.value = null
+  finishedDeck.value = null
   drillLoading.value = true
   active.value = 'train'
   try {
@@ -195,11 +208,27 @@ async function startWeak() {
   }
 }
 
+async function startAnki(deck: string) {
+  finishResult.value = null
+  finishedDeck.value = null
+  drillLoading.value = true
+  active.value = 'train'
+  try {
+    await study.startAnkiDrill(deck)
+  } catch (e: any) {
+    active.value = 'decks'
+    toast.error(e.message || '开始牌组练习失败')
+  } finally {
+    drillLoading.value = false
+  }
+}
+
 async function resumeTraining() {
   if (drillLoading.value) return
   active.value = 'train'
   drillLoading.value = true
   finishResult.value = null
+  finishedDeck.value = null
   try {
     const ok = await study.resumeSession()
     if (!ok) {
@@ -208,7 +237,11 @@ async function resumeTraining() {
     }
     trainMode.value = study.sessionMode
   } catch (e: any) {
-    if (study.sessionMode === 'review' && String(e.message || '').includes('已完成')) {
+    const message = String(e.message || '')
+    if (
+      (study.sessionMode === 'review' && message.includes('已完成')) ||
+      (study.sessionMode === 'anki' && /练完|结束|无题/.test(message))
+    ) {
       await finish()
       return
     }
@@ -251,10 +284,18 @@ async function onNext() {
   }
   study.lastResult = null
   study.currentQuestion = null
+  const mode = study.sessionMode
   try {
-    await study.nextQuestion(typeChoice.value === 'auto' ? undefined : typeChoice.value)
+    await study.nextQuestion(
+      mode === 'anki' || typeChoice.value === 'auto' ? undefined : typeChoice.value,
+    )
   } catch (e: any) {
-    if (study.sessionMode === 'review' && String(e.message || '').includes('已完成')) {
+    const message = String(e.message || '')
+    if (mode === 'anki' && /练完|结束|无题/.test(message)) {
+      await finish()
+      return
+    }
+    if (mode === 'review' && message.includes('已完成')) {
       await finish()
       return
     }
@@ -263,13 +304,24 @@ async function onNext() {
 }
 
 async function finish() {
+  const deck = study.sessionMode === 'anki' ? study.sessionDeck : null
   try {
     const res = await study.finishSession()
     finishResult.value = res
+    finishedDeck.value = deck || null
+    if (deck) void study.loadAnkiDecks()
     await Promise.all([study.loadMastery(), study.loadDueReviews(), study.loadActiveSession()])
   } catch (e: any) {
     toast.error(e.message || '结束训练失败')
   }
+}
+
+function restartSession() {
+  if (finishedDeck.value) {
+    void startAnki(finishedDeck.value)
+    return
+  }
+  void startTrain(trainMode.value)
 }
 
 async function onVariant() {
@@ -437,7 +489,7 @@ onMounted(() => {
 <template>
   <div class="h-full min-h-0 flex">
     <!-- 中栏：主舞台 -->
-    <main class="flex-1 min-w-0 overflow-y-auto p-3 sm:p-6">
+    <main class="flex-1 min-w-0 overflow-y-auto p-3 sm:p-6 2xl:p-8">
       <!-- 有知识库但均未开启学习模式 -->
       <KiwiEmpty
         v-if="noLearnableKb"
@@ -485,16 +537,55 @@ onMounted(() => {
         />
       </div>
 
-      <!-- 画像（首次 / 编辑） -->
+      <!-- 画像 / 提醒：冷启动完成后合并为分组页签 -->
       <div
-        v-else-if="!onboarded || active === 'profile'"
-        class="max-w-3xl mx-auto"
+        v-else-if="!onboarded || active === 'profile' || active === 'reminders'"
+        class="mx-auto max-w-3xl space-y-3 2xl:max-w-5xl min-[2400px]:max-w-6xl min-[3400px]:max-w-[88rem]"
       >
-        <StudyProfileCard @saved="onProfileSaved" @re-onboard="resetOnboarding" />
+        <div
+          v-if="onboarded && !IS_DESKTOP"
+          class="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-slate-100/80 p-1"
+        >
+          <button
+            type="button"
+            class="flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12px] transition-colors"
+            :class="
+              active === 'profile'
+                ? 'bg-white text-kiwi-700 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700'
+            "
+            @click="active = 'profile'"
+          >
+            <KiwiIcon name="edit" :size="12" />
+            我的画像
+          </button>
+          <button
+            type="button"
+            class="flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12px] transition-colors"
+            :class="
+              active === 'reminders'
+                ? 'bg-white text-kiwi-700 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700'
+            "
+            @click="active = 'reminders'"
+          >
+            <KiwiIcon name="bell" :size="12" />
+            提醒设置
+          </button>
+        </div>
+        <StudyProfileCard
+          v-if="!onboarded || active === 'profile'"
+          @saved="onProfileSaved"
+          @re-onboard="resetOnboarding"
+        />
+        <ReminderPanel v-else />
       </div>
 
       <!-- 今日复习 -->
-      <div v-else-if="active === 'review'" class="max-w-2xl mx-auto">
+      <div
+        v-else-if="active === 'review'"
+        class="max-w-2xl mx-auto 2xl:max-w-4xl min-[2400px]:max-w-5xl min-[3400px]:max-w-6xl"
+      >
         <ReviewQueue @start="startFromReview" />
       </div>
 
@@ -512,28 +603,56 @@ onMounted(() => {
         @cite="openCite"
       />
 
-      <!-- 学习图谱 -->
-      <LearnGraphPanel
-        v-else-if="active === 'graph'"
-        @start-weak="startWeak"
-        @open-wiki="openWikiPage"
-      />
+      <!-- 学习分析：学习计划 / 学习图谱 / 学习周报合并页签 -->
+      <div
+        v-else-if="active === 'plan' || active === 'graph' || active === 'report'"
+        class="study-group mx-auto max-w-5xl space-y-3 2xl:max-w-6xl min-[2400px]:max-w-7xl min-[3400px]:max-w-[96rem]"
+      >
+        <div
+          class="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-slate-100/80 p-1"
+        >
+          <button
+            v-for="tab in ANALYSIS_TABS"
+            :key="tab.key"
+            type="button"
+            class="flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12px] transition-colors"
+            :class="
+              active === tab.key
+                ? 'bg-white text-kiwi-700 shadow-sm'
+                : 'text-slate-500 hover:text-slate-700'
+            "
+            @click="active = tab.key"
+          >
+            <KiwiIcon :name="tab.icon" :size="12" />
+            {{ tab.label }}
+          </button>
+        </div>
+        <LearnGraphPanel
+          v-if="active === 'graph'"
+          @start-weak="startWeak"
+          @open-wiki="openWikiPage"
+        />
+        <StudyPlanPanel
+          v-else-if="active === 'plan'"
+          @start-mode="onPlanStart"
+          @open-graph="active = 'graph'"
+        />
+        <WeeklyReportPanel v-else />
+      </div>
 
-      <!-- 学习计划 -->
-      <StudyPlanPanel
-        v-else-if="active === 'plan'"
-        @start-mode="onPlanStart"
-        @open-graph="active = 'graph'"
-      />
-
-      <!-- 学习周报 -->
-      <WeeklyReportPanel v-else-if="active === 'report'" />
-
-      <!-- 提醒设置 -->
-      <ReminderPanel v-else-if="active === 'reminders'" />
+      <!-- Anki 牌组 -->
+      <div
+        v-else-if="active === 'decks'"
+        class="mx-auto max-w-3xl 2xl:max-w-5xl min-[2400px]:max-w-6xl min-[3400px]:max-w-[88rem]"
+      >
+        <AnkiDecksPanel @practice="startAnki" />
+      </div>
 
       <!-- 训练 -->
-      <div v-else class="max-w-3xl mx-auto">
+      <div
+        v-else
+        class="max-w-3xl mx-auto 2xl:max-w-4xl min-[2400px]:max-w-5xl min-[3400px]:max-w-6xl"
+      >
         <!-- 出题中 -->
         <div
           v-if="!study.currentQuestion && !finishResult && (drillLoading || study.questionLoading)"
@@ -652,10 +771,19 @@ onMounted(() => {
                 :class="
                   study.sessionMode === 'review'
                     ? 'bg-amber-100/80 text-amber-700'
-                    : 'bg-kiwi-100/80 text-kiwi-700'
+                    : study.sessionMode === 'anki'
+                      ? 'bg-violet-100/80 text-violet-700'
+                      : 'bg-kiwi-100/80 text-kiwi-700'
                 "
               >
-                {{ study.sessionMode === 'review' ? '复习' : '训练' }}
+                {{ study.sessionMode === 'review' ? '复习' : study.sessionMode === 'anki' ? 'Anki 牌组' : '训练' }}
+              </span>
+              <span
+                v-if="study.sessionMode === 'anki' && study.sessionDeck"
+                class="max-w-[220px] truncate text-slate-500"
+                :title="study.sessionDeck"
+              >
+                {{ study.sessionDeck }}
               </span>
               <span>{{ QUESTION_TYPE_LABEL[study.currentQuestion.question_type] || '题目' }}</span>
               <span class="text-slate-300">·</span>
@@ -726,7 +854,7 @@ onMounted(() => {
               <KiwiIcon name="book" :size="14" />
               试试仿真考试
             </button>
-            <button class="kiwi-btn-primary" @click="startTrain(trainMode)">
+            <button class="kiwi-btn-primary" @click="restartSession">
               <KiwiIcon name="arrowRight" :size="14" />
               再来一组
             </button>
@@ -738,7 +866,7 @@ onMounted(() => {
     <!-- 右栏：掌握度 -->
     <aside
       v-if="showRight"
-      class="hidden w-72 shrink-0 border-l border-slate-200/50 bg-white/40 backdrop-blur-xl p-4 overflow-y-auto lg:block"
+      class="hidden w-72 shrink-0 border-l border-slate-200/50 bg-white/40 backdrop-blur-xl p-4 overflow-y-auto lg:block 2xl:w-80 min-[3400px]:w-96"
     >
       <MasteryPanel @open-plan="active = 'plan'" @open-review="active = 'review'" />
     </aside>

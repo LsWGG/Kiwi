@@ -7,13 +7,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useKbsStore } from '@/stores/kbs'
 import { useStudyStore } from '@/stores/study'
-import { IS_DESKTOP } from '@/desktop/env'
 import KiwiIcon from '@/components/ui/KiwiIcon.vue'
 import { navCollapsed, toggleNavCollapsed } from '@/composables/useSideNav'
 
 type Pane =
   | 'review'
   | 'train'
+  | 'decks'
   | 'mock'
   | 'graph'
   | 'plan'
@@ -26,6 +26,7 @@ type NavKey = Pane | 'resume'
 const PANES: Pane[] = [
   'review',
   'train',
+  'decks',
   'mock',
   'graph',
   'plan',
@@ -87,6 +88,13 @@ onMounted(() => {
 })
 onBeforeUnmount(() => narrowQuery?.removeEventListener('change', onNarrowChange))
 
+/** 合并进分组页面的子视图：路由仍兼容旧 pane 值，但侧栏统一高亮到分组入口。 */
+const GROUP_OF: Partial<Record<Pane, Pane>> = {
+  graph: 'plan',
+  report: 'plan',
+  reminders: 'profile',
+}
+
 const navItems = computed<{ key: NavKey; label: string; icon: string }[]>(() => {
   const items: { key: NavKey; label: string; icon: string }[] = [
     { key: 'review', label: '今日复习', icon: 'refresh' },
@@ -94,13 +102,11 @@ const navItems = computed<{ key: NavKey; label: string; icon: string }[]>(() => 
   if (study.activeSession) items.push({ key: 'resume', label: '继续学习', icon: 'learn' })
   items.push(
     { key: 'train', label: '开始训练', icon: 'target' },
+    { key: 'decks', label: 'Anki 牌组', icon: 'layers' },
     { key: 'mock', label: '仿真考试', icon: 'book' },
-    { key: 'graph', label: '学习图谱', icon: 'graph' },
-    { key: 'plan', label: '学习计划', icon: 'calendar' },
-    { key: 'report', label: '学习周报', icon: 'trendingUp' },
-    // 桌面版没有推送服务，隐藏提醒设置。
-    ...(IS_DESKTOP ? [] : [{ key: 'reminders' as const, label: '提醒设置', icon: 'bell' }]),
     { key: 'mistakes', label: '错题本', icon: 'bookOpen' },
+    // 学习计划 / 学习图谱 / 学习周报合并为「学习分析」，提醒设置并入「我的画像」。
+    { key: 'plan', label: '学习分析', icon: 'chart' },
     { key: 'profile', label: '我的画像', icon: 'edit' },
   )
   return items
@@ -111,7 +117,9 @@ const activeKey = computed<NavKey | ''>(() => {
   if (route.name !== 'learn') return ''
   const raw = typeof route.query.pane === 'string' ? route.query.pane : 'review'
   if (raw === 'resume') return 'resume'
-  return (PANES as string[]).includes(raw) ? (raw as Pane) : 'review'
+  if (!(PANES as string[]).includes(raw)) return 'review'
+  const key = raw as Pane
+  return GROUP_OF[key] || key
 })
 
 function onNav(key: NavKey) {
@@ -122,7 +130,7 @@ function onNav(key: NavKey) {
 
 <template>
   <aside
-    class="shrink-0 sidebar-glass h-full flex flex-col py-3 gap-0.5 overflow-visible transition-[width] duration-300 ease-out"
+    class="shrink-0 sidebar-glass h-full flex flex-col py-2.5 gap-0.5 overflow-visible transition-[width] duration-300 ease-out"
     :class="isCollapsed ? 'w-14' : 'w-44'"
   >
     <nav class="flex-1 min-h-0 flex flex-col gap-0.5 overflow-y-auto overflow-x-hidden">
@@ -133,9 +141,9 @@ function onNav(key: NavKey) {
         :title="navLocked(n.key) ? lockedHint(n.key) : isCollapsed ? n.label : undefined"
         :disabled="navLocked(n.key)"
         :aria-disabled="navLocked(n.key) || undefined"
-        class="group relative rounded-xl flex items-center gap-2.5 text-sm transition-all duration-200"
+        class="group relative rounded-xl flex items-center gap-2 text-[13px] transition-all duration-150"
         :class="[
-          isCollapsed ? 'mx-2 justify-center px-0 py-2.5' : 'mx-2 px-3 py-2',
+          isCollapsed ? 'mx-2 justify-center px-0 py-2' : 'mx-2 px-2.5 py-1.5',
           navLocked(n.key)
             ? 'opacity-40 cursor-not-allowed'
             : activeKey === n.key
@@ -154,7 +162,7 @@ function onNav(key: NavKey) {
         >
           <KiwiIcon
             :name="n.icon"
-            :size="17"
+            :size="16"
             class="transition-colors duration-200"
             :class="
               activeKey === n.key ? 'text-kiwi-600' : 'text-slate-400 group-hover:text-slate-600'
@@ -166,13 +174,13 @@ function onNav(key: NavKey) {
         </span>
         <span
           v-if="!isCollapsed && n.key === 'review' && study.dueReviews.length"
-          class="relative z-[1] px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-700 text-[10px] font-semibold leading-none tabular-nums"
+          class="relative z-[1] px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-700 text-[9.5px] font-semibold leading-none tabular-nums"
         >
           {{ study.dueReviews.length }}
         </span>
         <span
           v-else-if="!isCollapsed && n.key === 'resume' && study.activeSession"
-          class="relative z-[1] px-1.5 py-0.5 rounded-md bg-kiwi-100 text-kiwi-700 text-[10px] font-semibold leading-none tabular-nums"
+          class="relative z-[1] px-1.5 py-0.5 rounded-md bg-kiwi-100 text-kiwi-700 text-[9.5px] font-semibold leading-none tabular-nums"
         >
           {{ study.activeSession.answered_count }}
         </span>

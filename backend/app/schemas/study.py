@@ -15,7 +15,7 @@ QuestionType = Literal[
     "case_analysis",
     "essay",
 ]
-StudyMode = Literal["drill", "review"]
+StudyMode = Literal["drill", "review", "anki"]
 
 
 # ---------- 画像 ----------
@@ -130,6 +130,8 @@ class QuestionOut(BaseModel):
     confidence_level: str = "unverified"
     # 选择题选项是否多选
     multiple: bool = False
+    # 导入的 Anki 牌组名（普通出题 / 考试为空）
+    deck: str | None = None
 
 
 class AnkiImportOut(BaseModel):
@@ -139,6 +141,32 @@ class AnkiImportOut(BaseModel):
     skipped: int
     media_files: int
     decks: list[str] = Field(default_factory=list)
+
+
+class AnkiDeckOut(BaseModel):
+    name: str
+    count: int
+    types: dict[str, int] = Field(default_factory=dict)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class AnkiCardOut(BaseModel):
+    id: uuid.UUID
+    deck: str
+    question: str
+    question_type: str = "single_choice"
+    options: list[str] = Field(default_factory=list)
+    answer: str = ""
+    explanation: str = ""
+    tags: list[str] = Field(default_factory=list)
+    difficulty: str = "basic"
+    created_at: datetime | None = None
+
+
+class AnkiDeckRenameIn(BaseModel):
+    deck: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=120)
 
 
 class WeeklyDailyStat(BaseModel):
@@ -228,6 +256,7 @@ class SessionStartOut(BaseModel):
     mode: str = "drill"
     size: int = 10
     question: QuestionOut
+    deck: str | None = None
 
 
 class ActiveSessionOut(BaseModel):
@@ -238,6 +267,7 @@ class ActiveSessionOut(BaseModel):
     size: int = 10
     # 离开时未作答的题目；存在时前端直接恢复，不重新生成
     question: QuestionOut | None = None
+    deck: str | None = None
 
 
 class FinishOut(BaseModel):

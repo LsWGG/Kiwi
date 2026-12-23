@@ -107,7 +107,10 @@ ClawBot 只有一个对话窗口，相当于一个联系人，因此不需要维
   - 确认 `KIWI_FERNET_KEY` 可用（bot_token 加密依赖它）。
 - 消息收不到：
   - 设置页「已连接」是否仍为真、剩余时间是否过期；
-  - 后端日志是否有 `getupdates` 失败；持续失败时重新扫码。
+  - 后端日志是否有 `getupdates` 失败；`iLink errcode=-14`（`session timeout`）表示
+    长轮询会话超时，不一定会使 `bot_token` 失效：服务启动及遇到 `-14` 时会调用
+    `notifyStart` 自动重建会话，并按 5 秒起、最长 5 分钟的退避重试，不会持续刷请求；
+    只有连续无活动且登录到期（约 24 小时）才需要重新扫码。
 - 主动推送没有到达：检查是否超出 24 小时窗口；内容会排队，下一次互动补发。
 - 定时任务不执行：确认 `KIWI_WECHAT_ENABLED=true`、任务启用、时间按
   `KIWI_TIMEZONE`（默认 Asia/Shanghai）计算。

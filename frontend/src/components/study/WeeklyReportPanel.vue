@@ -46,7 +46,7 @@ onMounted(refresh)
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-4 animate-fade-up">
+  <div class="w-full space-y-4 animate-fade-up">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 items-center gap-2">
         <span

@@ -333,3 +333,49 @@ test('附件弹窗层级高于块拖动手柄', async ({ page, kb, notesApi }) =
   expect(handleZ).toBeGreaterThan(0)
   expect(overlayZ).toBeGreaterThan(handleZ)
 })
+
+
+test('本笔记已上传列表限制高度并可滚动', async ({ page, kb, notesApi, api }) => {
+  const note = await notesApi.createNote({
+    title: 'E2E 附件列表滚动',
+    body_md: '# 附件列表\n\n正文。',
+  })
+  for (let i = 0; i < 8; i += 1) {
+    const uploaded = await api.post(
+      `/api/attachments?kb_id=${kb.id}&note_id=${note.id}&any_type=true`,
+      {
+        multipart: {
+          file: {
+            name: `file-${i}.txt`,
+            mimeType: 'text/plain',
+            buffer: Buffer.from(`attachment ${i}`),
+          },
+        },
+      },
+    )
+    expect(uploaded.status(), await uploaded.text()).toBe(201)
+  }
+
+  await openWorkspace(page, kb.id, `/notes/${note.id}`)
+  await expect(page.locator('.ProseMirror').first()).toBeVisible()
+  await page.getByRole('button', { name: '上传附件' }).click()
+  const dialog = page.locator('.kiwi-modal-panel').filter({ hasText: '点击选择文件' })
+  await expect(dialog.getByText('本笔记已上传')).toBeVisible()
+
+  const list = dialog.locator('.embed-existing-list')
+  await expect(list.locator('.embed-file-row')).toHaveCount(8)
+  const metrics = await list.evaluate((el) => ({
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+    overflowY: getComputedStyle(el).overflowY,
+  }))
+  expect(metrics.overflowY).toBe('auto')
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
+  expect(metrics.clientHeight).toBeLessThanOrEqual(240)
+
+  const box = await dialog.boundingBox()
+  const viewport = page.viewportSize()
+  expect(box).not.toBeNull()
+  expect(viewport).not.toBeNull()
+  expect(box!.height).toBeLessThanOrEqual(viewport!.height)
+})

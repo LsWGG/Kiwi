@@ -19,6 +19,7 @@ import { toast } from '@/components/ui/toast'
 import NoteStickyLayer from '@/components/notes/NoteStickyLayer.vue'
 import NoteSearchDialog from '@/components/notes/NoteSearchDialog.vue'
 import PluginFloatLayer from '@/components/editor/PluginFloatLayer.vue'
+import DesktopPetLayer from '@/components/pet/DesktopPetLayer.vue'
 import AuthLoginView from '@/views/AuthLoginView.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCommandPaletteStore } from '@/stores/commandPalette'
@@ -359,6 +360,8 @@ onBeforeUnmount(() => {
     <NoteStickyLayer />
     <!-- 组件插件置顶窗口：pinnable 区块可跨路由常驻 -->
     <PluginFloatLayer />
+    <!-- 桌面宠物：可拖动、点击互动，样式由设置 → 桌面宠物控制 -->
+    <DesktopPetLayer />
   </div>
 
   <KiwiToastHost />

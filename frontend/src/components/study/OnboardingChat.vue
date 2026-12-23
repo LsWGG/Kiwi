@@ -278,7 +278,7 @@ onMounted(() => {
       </div>
 
       <!-- 采集摘要 -->
-      <aside class="w-64 shrink-0 hidden xl:flex flex-col gap-3">
+      <aside class="w-64 shrink-0 hidden xl:flex flex-col gap-3 2xl:w-80 min-[3400px]:w-96">
         <div class="kiwi-card p-4">
           <p class="text-xs font-medium text-slate-500 mb-2.5 flex items-center gap-1.5">
             <KiwiIcon name="sparkle" :size="12" class="text-kiwi-500" />

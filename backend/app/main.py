@@ -33,6 +33,7 @@ from app.routers import (
     note_share_public,
     notebooks,
     notes,
+    pet,
     plugins,
     push,
     search,
@@ -214,6 +215,7 @@ app.include_router(chat_sessions.router)
 app.include_router(chat.router)
 app.include_router(study.router)
 app.include_router(push.router)
+app.include_router(pet.router)
 app.include_router(wechat.router)
 app.include_router(transcribe.router)
 app.include_router(plugins.router)

@@ -26,6 +26,7 @@ async def _status(session: AsyncSession) -> PushStatusOut:
     except PushUnavailable as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
     subs = await push_service.list_subscriptions(session)
+    claw = await push_service._clawbot_state()
     return PushStatusOut(
         enabled=row.push_enabled,
         reminder_hour=row.push_reminder_hour,
@@ -35,6 +36,9 @@ async def _status(session: AsyncSession) -> PushStatusOut:
         subscriptions=[PushDeviceOut.model_validate(sub) for sub in subs],
         last_daily_date=row.push_last_daily_date,
         last_weekly_date=row.push_last_weekly_date,
+        clawbot_connected=bool(claw.get("connected")),
+        clawbot_ready=bool(claw.get("ready")),
+        clawbot_enabled=bool(claw.get("enabled")),
     )
 
 
@@ -95,20 +99,44 @@ async def update_settings(
     if payload.weekly_report is not None:
         row.push_weekly_report = payload.weekly_report
     await session.commit()
+    if payload.clawbot_enabled is not None:
+        from app.services import wechat_clawbot
+
+        await wechat_clawbot.get_channel().set_reminders_enabled(
+            payload.clawbot_enabled
+        )
     return await _status(session)
 
 
 @router.post("/test", response_model=PushResultOut)
 async def send_test(session: AsyncSession = Depends(get_session)):
-    """向所有已订阅设备发送一条测试通知。"""
+    """向全部已订阅设备 / 已开启的 ClawBot 发送一条测试通知。"""
     require_online_feature("web_push")
-    if not await push_service.active_subscription_count(session):
-        raise HTTPException(
-            status_code=400,
-            detail="还没有已订阅的设备，请先在本设备开启通知",
+    has_push = bool(await push_service.active_subscription_count(session))
+    claw = await push_service._clawbot_state()
+    use_clawbot = bool(
+        claw.get("enabled") and claw.get("connected") and claw.get("has_contact")
+    )
+    if not has_push and not use_clawbot:
+        if claw.get("enabled") and not claw.get("connected"):
+            detail = "ClawBot 尚未连接，请先在「设置 → ClawBot」扫码登录"
+        elif claw.get("enabled") and not claw.get("has_contact"):
+            detail = "请先向 ClawBot 发送一条消息，再发送测试通知"
+        else:
+            detail = "还没有已订阅的设备，请先在本设备开启通知或开启 ClawBot 通知"
+        raise HTTPException(status_code=400, detail=detail)
+    payload = push_service.test_payload()
+    result = {"sent": 0, "failed": 0, "removed": 0}
+    if has_push:
+        try:
+            result = await push_service.send_push(session, payload)
+        except PushUnavailable as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+    clawbot_sent = False
+    if use_clawbot:
+        from app.services import wechat_clawbot
+
+        clawbot_sent = await wechat_clawbot.get_channel().send_reminder(
+            f"{payload['title']}\n{payload['body']}"
         )
-    try:
-        result = await push_service.send_push(session, push_service.test_payload())
-    except PushUnavailable as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
-    return PushResultOut(**result)
+    return PushResultOut(**result, clawbot=clawbot_sent)

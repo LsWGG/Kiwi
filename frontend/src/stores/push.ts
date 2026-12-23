@@ -21,12 +21,16 @@ export interface PushStatus {
   subscriptions: PushDevice[]
   last_daily_date: string | null
   last_weekly_date: string | null
+  clawbot_connected: boolean
+  clawbot_ready: boolean
+  clawbot_enabled: boolean
 }
 
 export interface PushResult {
   sent: number
   failed: number
   removed: number
+  clawbot?: boolean
 }
 
 /** VAPID 公钥是 base64url（无填充），PushManager 需要 ArrayBuffer。 */
@@ -112,6 +116,13 @@ export const usePushStore = defineStore('push', () => {
         reminder_hour: reminderHour,
         weekly_report: weeklyReport,
       }),
+    })
+  }
+
+  async function setClawbotEnabled(enabled: boolean) {
+    status.value = await request<PushStatus>('/push/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ clawbot_enabled: enabled }),
     })
   }
 
@@ -224,6 +235,7 @@ export const usePushStore = defineStore('push', () => {
     refreshBrowser,
     setEnabled,
     saveSchedule,
+    setClawbotEnabled,
     subscribe,
     unsubscribe,
     removeDevice,

@@ -149,6 +149,10 @@ function isQuery(event: TraceCanvasEvent) {
 }
 
 const TRACE_EDGE_COLOR = 'rgb(var(--theme-text-secondary, 71 85 105))'
+const PHASE_WIDTH = 272
+const PHASE_GAP = 72
+/** 阶段卡片左右连接点的垂直位置（与 Handle 的 top: 30px 对齐）。 */
+const HANDLE_TOP = 30
 
 /** 阶段之间只画一条直线箭头；自定义边保证线身与箭头使用同一颜色。 */
 function makeEdge(
@@ -160,10 +164,65 @@ function makeEdge(
   return { id, source, target, type: 'trace' }
 }
 
-function traceArrowPoints(edge: any) {
-  const x = Number(edge?.targetX || 0)
-  const y = Number(edge?.targetY || 0)
-  return `${x},${y} ${x - 11},${y - 5.5} ${x - 11},${y + 5.5}`
+interface TraceEdgeGeometry {
+  sourceX: number
+  sourceY: number
+  lineX2: number
+  lineY2: number
+  arrowPoints: string
+}
+
+/**
+ * 根据节点布局坐标推导连线锚点，而不使用 Vue Flow 预计算的 sourceX/targetX。
+ *
+ * 大屏（4K）通过 body 的 CSS zoom 放大界面后，getBoundingClientRect 返回的
+ * 坐标会被 zoom 放大，Vue Flow 的 handleBounds 在除以自身 zoom 时少了这一层，
+ * 导致连接点偏移、甚至 sourceX 跑到 targetX 右侧而箭头反向。节点位置
+ * computedPosition 是流量坐标（不受 CSS zoom 影响），这里直接按固定阶段宽度
+ * 与 Handle 位置计算，缩放后依然贴合节点。
+ */
+function traceEdgeGeometry(edge: any): TraceEdgeGeometry {
+  const sourcePos = edge?.sourceNode?.computedPosition
+  const targetPos = edge?.targetNode?.computedPosition
+  const hasPositions =
+    sourcePos &&
+    targetPos &&
+    Number.isFinite(Number(sourcePos.x)) &&
+    Number.isFinite(Number(targetPos.x))
+
+  const sourceX = hasPositions
+    ? Number(sourcePos.x) + PHASE_WIDTH
+    : Number(edge?.sourceX || 0)
+  const sourceY = hasPositions
+    ? Number(sourcePos.y) + HANDLE_TOP
+    : Number(edge?.sourceY || 0)
+  const targetX = hasPositions
+    ? Number(targetPos.x)
+    : Number(edge?.targetX || 0)
+  const targetY = hasPositions
+    ? Number(targetPos.y) + HANDLE_TOP
+    : Number(edge?.targetY || 0)
+
+  const dx = targetX - sourceX
+  const dy = targetY - sourceY
+  const length = Math.hypot(dx, dy) || 1
+  const ux = dx / length
+  const uy = dy / length
+  const lineX2 = targetX - ux * 8
+  const lineY2 = targetY - uy * 8
+  const baseX = targetX - ux * 11
+  const baseY = targetY - uy * 11
+  // 箭头沿连线方向绘制：节点被拖动到反向时也不会指向错误一侧。
+  const half = 5.5
+  const normalX = -uy * half
+  const normalY = ux * half
+  return {
+    sourceX,
+    sourceY,
+    lineX2,
+    lineY2,
+    arrowPoints: `${targetX},${targetY} ${baseX + normalX},${baseY + normalY} ${baseX - normalX},${baseY - normalY}`,
+  }
 }
 
 interface TracePhaseChild {
@@ -209,9 +268,6 @@ function phaseChild(
     synthetic: Boolean(event.synthetic),
   }
 }
-
-const PHASE_WIDTH = 272
-const PHASE_GAP = 72
 
 const layout = computed(() => {
   const events = props.events
@@ -384,16 +440,16 @@ function onNodesInitialized() {
       <template #edge-trace="edgeProps">
         <g>
           <line
-            :x1="edgeProps.sourceX"
-            :y1="edgeProps.sourceY"
-            :x2="edgeProps.targetX - 8"
-            :y2="edgeProps.targetY"
+            :x1="traceEdgeGeometry(edgeProps).sourceX"
+            :y1="traceEdgeGeometry(edgeProps).sourceY"
+            :x2="traceEdgeGeometry(edgeProps).lineX2"
+            :y2="traceEdgeGeometry(edgeProps).lineY2"
             :stroke="TRACE_EDGE_COLOR"
             stroke-width="2.5"
             stroke-linecap="round"
           />
           <polygon
-            :points="traceArrowPoints(edgeProps)"
+            :points="traceEdgeGeometry(edgeProps).arrowPoints"
             :fill="TRACE_EDGE_COLOR"
           />
         </g>

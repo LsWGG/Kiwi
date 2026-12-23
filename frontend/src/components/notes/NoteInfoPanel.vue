@@ -483,9 +483,9 @@ onBeforeUnmount(stopCompilePolling)
 <template>
   <aside
     v-if="open"
-    class="note-info-panel w-[300px] shrink-0 h-full border-l border-slate-200/60 bg-white/55 backdrop-blur-xl overflow-y-auto"
+    class="note-info-panel w-[300px] shrink-0 h-full border-l border-slate-200/60 bg-white/90 backdrop-blur-xl overflow-y-auto"
   >
-    <div class="sticky top-0 z-10 flex items-center gap-2 px-4 h-11 bg-white/85 backdrop-blur border-b border-slate-200/50">
+    <div class="sticky top-0 z-10 flex items-center gap-2 px-4 h-11 bg-white/95 backdrop-blur border-b border-slate-200/50">
       <KiwiIcon name="fileText" :size="14" class="text-kiwi-500" />
       <span class="text-[12.5px] font-semibold text-slate-700">笔记信息</span>
       <div class="flex-1" />
@@ -498,7 +498,7 @@ onBeforeUnmount(stopCompilePolling)
       <!-- 元数据 -->
       <section>
         <h4 class="info-title">属性</h4>
-        <dl class="space-y-1.5 text-[11.5px]">
+        <dl class="space-y-1.5 text-[12px]">
           <div class="info-row"><dt>类型</dt><dd>{{ KIND_LABEL[note.kind] || note.kind }}</dd></div>
           <div class="info-row"><dt>状态</dt><dd>{{ statusLabel }}</dd></div>
           <div class="info-row"><dt>分组</dt><dd>{{ folderName }}</dd></div>
@@ -521,7 +521,7 @@ onBeforeUnmount(stopCompilePolling)
       <section v-if="isCollectionRow">
         <div class="flex items-center justify-between mb-1.5 gap-2">
           <h4 class="info-title !mb-0">集合属性</h4>
-          <span v-if="collectionSaving" class="text-[10px] text-slate-400">保存中…</span>
+          <span v-if="collectionSaving" class="text-[10px] text-slate-500">保存中…</span>
           <button
             v-else-if="collectionContext"
             class="min-w-0 text-[10px] text-kiwi-600 hover:underline truncate"
@@ -537,8 +537,8 @@ onBeforeUnmount(stopCompilePolling)
             {{ collectionContext.database_title }} · 定位记录
           </button>
         </div>
-        <p v-if="collectionLoading" class="text-[10.5px] text-slate-400">加载集合属性…</p>
-        <p v-else-if="!collectionContext" class="text-[10.5px] text-slate-300">
+        <p v-if="collectionLoading" class="text-[10.5px] text-slate-500">加载集合属性…</p>
+        <p v-else-if="!collectionContext" class="text-[10.5px] text-slate-500">
           无法读取集合属性
         </p>
         <div v-else class="space-y-1.5">
@@ -547,7 +547,7 @@ onBeforeUnmount(stopCompilePolling)
             :key="field.id"
             class="flex items-start gap-2"
           >
-            <span class="w-[72px] shrink-0 pt-1.5 text-[11px] text-slate-400 truncate" :title="field.name">
+            <span class="w-[72px] shrink-0 pt-1.5 text-[11px] text-slate-500 truncate" :title="field.name">
               {{ field.name }}
             </span>
             <div class="flex-1 min-w-0">
@@ -566,7 +566,7 @@ onBeforeUnmount(stopCompilePolling)
         <div class="flex items-center justify-between mb-1.5">
           <h4 class="info-title !mb-0">标签</h4>
           <div class="flex items-center gap-2">
-            <span v-if="savingTags" class="text-[10px] text-slate-400">保存中…</span>
+            <span v-if="savingTags" class="text-[10px] text-slate-500">保存中…</span>
             <button
               type="button"
               class="inline-flex items-center gap-0.5 text-[10px] text-kiwi-600 transition-colors hover:text-kiwi-700 disabled:opacity-50"
@@ -594,7 +594,7 @@ onBeforeUnmount(stopCompilePolling)
               <KiwiIcon name="close" :size="9" />
             </button>
           </span>
-          <span v-if="!localTags.length" class="text-[10.5px] text-slate-300">暂无标签</span>
+          <span v-if="!localTags.length" class="text-[10.5px] text-slate-500">暂无标签</span>
         </div>
         <input
           v-model="tagInput"
@@ -607,7 +607,7 @@ onBeforeUnmount(stopCompilePolling)
           <option v-for="tag in notes.tags" :key="tag.id" :value="tag.name" />
         </datalist>
         <div v-if="suggestedTags.length || loadingTagSuggestions" class="mt-2">
-          <p class="mb-1 text-[9.5px] text-slate-400">
+          <p class="mb-1 text-[10px] text-slate-500">
             {{ loadingTagSuggestions ? '匹配已有标签…' : '推荐标签，点击添加' }}
           </p>
           <div v-if="suggestedTags.length" class="flex flex-wrap gap-1">
@@ -641,7 +641,7 @@ onBeforeUnmount(stopCompilePolling)
           trigger-class="!h-8 !w-full !justify-between !rounded-lg !border !border-slate-200/80 !bg-white/80 !px-2 !text-[11.5px]"
           @update:model-value="setWikiId"
         />
-        <p class="mt-1 text-[10px] text-slate-400 leading-relaxed">
+        <p class="mt-1 text-[10px] text-slate-500 leading-relaxed">
           关联后笔记会以节点出现在 Wiki 图谱中，并可从学习模式跳转阅读。
         </p>
       </section>
@@ -650,7 +650,7 @@ onBeforeUnmount(stopCompilePolling)
       <section>
         <div class="flex items-center justify-between mb-1.5">
           <h4 class="info-title !mb-0">学习要点</h4>
-          <span v-if="savingPoints" class="text-[10px] text-slate-400">保存中…</span>
+          <span v-if="savingPoints" class="text-[10px] text-slate-500">保存中…</span>
         </div>
         <div class="space-y-1 mb-1.5">
           <div
@@ -667,7 +667,7 @@ onBeforeUnmount(stopCompilePolling)
               <KiwiIcon name="close" :size="9" />
             </button>
           </div>
-          <p v-if="!studyPoints.length" class="text-[10.5px] text-slate-300">
+          <p v-if="!studyPoints.length" class="text-[10.5px] text-slate-500">
             标记易错点或重点，作为复习时的锚点
           </p>
         </div>
@@ -700,7 +700,7 @@ onBeforeUnmount(stopCompilePolling)
             />
             {{ compileRunning ? '编译中…' : compileStatus?.compiled ? '重新编译为 Wiki' : '以此笔记触发编译' }}
           </button>
-          <p class="mt-1 text-[10px] leading-relaxed text-slate-400">
+          <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
             支持全部笔记类型；数据表、画布与 Notebook 会先序列化为 Markdown 再编译。
           </p>
         </template>
@@ -711,7 +711,7 @@ onBeforeUnmount(stopCompilePolling)
           {{ compileSkipLabel }}
         </p>
         <div v-if="compileStatus && compileStatus.status !== 'idle'" class="mt-1.5">
-          <div class="flex items-center justify-between text-[10px] text-slate-400">
+          <div class="flex items-center justify-between text-[10px] text-slate-500">
             <span>
               {{
                 compileStatus.status === 'succeeded'
@@ -747,7 +747,7 @@ onBeforeUnmount(stopCompilePolling)
       <section v-if="backlinks.length">
         <div class="flex items-center justify-between mb-1.5">
           <h4 class="info-title !mb-0">反向链接 · {{ backlinks.length }}</h4>
-          <span class="text-[10px] text-slate-400">谁引用了本文</span>
+          <span class="text-[10px] text-slate-500">谁引用了本文</span>
         </div>
         <div class="space-y-1">
           <button
@@ -761,7 +761,7 @@ onBeforeUnmount(stopCompilePolling)
               <KiwiIcon name="link2" :size="10" class="shrink-0 text-kiwi-300" />
               <span class="truncate text-[11px] text-slate-600">{{ link.title || '无标题' }}</span>
             </div>
-            <p v-if="link.context" class="mt-0.5 line-clamp-2 text-[9.5px] leading-relaxed text-slate-400">
+            <p v-if="link.context" class="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-slate-500">
               {{ link.context }}
             </p>
           </button>
@@ -772,7 +772,7 @@ onBeforeUnmount(stopCompilePolling)
       <section>
         <div class="flex items-center justify-between mb-1.5">
           <h4 class="info-title !mb-0">相关笔记</h4>
-          <span v-if="loadingRelated" class="text-[10px] text-slate-400">分析中…</span>
+          <span v-if="loadingRelated" class="text-[10px] text-slate-500">分析中…</span>
         </div>
         <div class="space-y-1">
           <div
@@ -786,7 +786,7 @@ onBeforeUnmount(stopCompilePolling)
               @click="emit('open-note', item.note.id)"
             >
               <div class="flex items-center gap-1.5 pr-10">
-                <KiwiIcon name="file" :size="10" class="text-slate-300 shrink-0" />
+                <KiwiIcon name="file" :size="10" class="text-slate-500 shrink-0" />
                 <span class="text-[11px] text-slate-600 truncate">{{ item.note.title }}</span>
                 <span
                   v-if="item.duplicate"
@@ -796,21 +796,21 @@ onBeforeUnmount(stopCompilePolling)
                   已链接
                 </span>
               </div>
-              <p class="mt-0.5 line-clamp-2 text-[9.5px] leading-relaxed text-slate-400">
+              <p class="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-slate-500">
                 {{ item.reasons.join(' · ') }}
               </p>
             </button>
             <button
               v-if="!item.linked"
               type="button"
-              class="touch-visible absolute right-1.5 top-1.5 rounded p-1 text-slate-300 opacity-0 transition-opacity hover:bg-white hover:text-kiwi-600 group-hover:opacity-100"
+              class="touch-visible absolute right-1.5 top-1.5 rounded p-1 text-slate-500 opacity-0 transition-opacity hover:bg-white hover:text-kiwi-600 group-hover:opacity-100"
               :title="`复制 [[${item.note.title}]]，粘贴到正文建立双链`"
               @click="copyMention(item)"
             >
               <KiwiIcon name="link2" :size="10" />
             </button>
           </div>
-          <p v-if="!related.length && !loadingRelated" class="text-[10.5px] text-slate-300">
+          <p v-if="!related.length && !loadingRelated" class="text-[10.5px] text-slate-500">
             暂无通过标签、链接或内容推断出的关联
           </p>
         </div>
@@ -829,7 +829,7 @@ onBeforeUnmount(stopCompilePolling)
           <KiwiIcon name="link2" :size="12" />
           只读分享链接
         </button>
-        <p class="mt-1 text-[10px] leading-relaxed text-slate-400">
+        <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
           可设置有效期和访问密码；获得链接的人无需登录即可阅读。
         </p>
       </section>
@@ -872,7 +872,7 @@ onBeforeUnmount(stopCompilePolling)
         </button>
         <button
           type="button"
-          class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-slate-400 transition-colors hover:bg-rose-50/70 hover:text-rose-600"
+          class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-slate-500 transition-colors hover:bg-rose-50/70 hover:text-rose-600"
           title="移入回收站，可在 30 天内恢复"
           @click="trashOpen = true"
         >
@@ -897,16 +897,24 @@ onBeforeUnmount(stopCompilePolling)
 
 <style scoped>
 .info-title {
-  @apply text-[10.5px] font-semibold tracking-wide text-slate-400 uppercase mb-1.5;
+  @apply mb-1.5 text-[11px] font-semibold tracking-wide uppercase;
+  color: rgb(var(--theme-text-secondary));
 }
 .info-row {
   @apply flex items-start justify-between gap-2;
 }
 .info-row dt {
-  @apply shrink-0 text-slate-400;
+  @apply shrink-0;
+  color: rgb(var(--theme-text-muted));
 }
 .info-row dd {
-  @apply text-right text-slate-600 min-w-0 break-words;
+  @apply min-w-0 break-words text-right;
+  color: rgb(var(--theme-text-primary));
+}
+.note-info-panel {
+  background-color: rgb(
+    var(--theme-surface) / max(0.9, var(--theme-surface-opacity))
+  );
 }
 
 /* 窄屏下信息面板改为右侧抽屉，不再挤压正文。 */
@@ -917,7 +925,9 @@ onBeforeUnmount(stopCompilePolling)
     right: 0;
     z-index: 45;
     width: min(88vw, 320px);
-    background: rgb(var(--theme-surface) / calc(0.94 * var(--theme-surface-opacity)));
+    background: rgb(
+      var(--theme-surface) / max(0.94, var(--theme-surface-opacity))
+    );
     box-shadow: 0 20px 50px rgb(15 23 42 / 0.22);
   }
 }

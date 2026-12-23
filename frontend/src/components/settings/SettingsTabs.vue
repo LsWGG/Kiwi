@@ -30,6 +30,7 @@ const tabs = [
   { path: '/settings/operations', label: '运维', icon: 'server' },
   { path: '/settings/wechat', label: 'ClawBot', icon: 'chat' },
   { path: '/settings/theme', label: '主题', icon: 'image' },
+  { path: '/settings/pet', label: '桌面宠物', icon: 'smile' },
   { path: '/settings/plugins', label: '插件与区块', icon: 'puzzle' },
   ...(IS_DESKTOP ? [{ path: '/settings/desktop', label: '桌面', icon: 'monitor' }] : []),
 ]

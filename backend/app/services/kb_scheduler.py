@@ -139,7 +139,7 @@ async def _tick() -> None:
 
             pushed = await push_service.run_push_tick(session)
             if pushed and (pushed["daily"] or pushed["weekly"]):
-                logger.info("Web Push 提醒已发送：%s", pushed)
+                logger.info("提醒已发送（Web Push / ClawBot）：%s", pushed)
         except Exception:  # noqa: BLE001
             logger.exception("Web Push 提醒调度失败")
             await session.rollback()

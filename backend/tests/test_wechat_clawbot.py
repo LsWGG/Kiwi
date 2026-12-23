@@ -268,3 +268,126 @@ async def test_inbound_message_renews_login_time(tmp_path, monkeypatch):
     assert data["login_at"] >= now - 5
     assert data["warning_sent_at"] == 0
     assert sent and "小时" in sent[0]
+
+
+
+async def test_worker_recovers_session_timeout_with_notify_start(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    channel = _channel(tmp_path)
+    await channel.store.update(lambda state: state.update({"enabled": True}))
+    monkeypatch.setattr(
+        wechat_clawbot, "SESSION_RECOVERY_DELAY_SECONDS", 0.01
+    )
+    notify_calls: list[str] = []
+
+    async def fake_notify_start():
+        notify_calls.append("start")
+        return {"ret": 0}
+
+    updates: list[str] = []
+
+    async def fake_updates(buf):
+        updates.append(buf)
+        if len(updates) == 1:
+            return {"errcode": -14, "errmsg": "session timeout"}
+        if len(updates) == 2:
+            return {"ret": 0, "get_updates_buf": "next-buf", "msgs": []}
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(channel, "_notify_start", fake_notify_start)
+    monkeypatch.setattr(channel, "_get_updates", fake_updates)
+    with pytest.raises(asyncio.CancelledError):
+        await channel._worker_loop()
+
+    # 启动时 + 遇到 -14 后各调用一次 notifyStart
+    assert notify_calls == ["start", "start"]
+    assert len(updates) == 3
+    # -14 不清理登录态、不要求重新扫码
+    assert channel._token == "test-token"
+    assert channel._login_state == {"status": "disconnected"}
+    data = await channel.store.read()
+    assert data["enabled"] is True
+    assert data["get_updates_buf"] == "next-buf"
+    assert (await channel.full_status())["connected"] is True
+
+
+async def test_worker_backs_off_when_session_recovery_fails(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    channel = _channel(tmp_path)
+    await channel.store.update(lambda state: state.update({"enabled": True}))
+    delays: list[float] = []
+    notify_calls = 0
+
+    async def fake_notify_start():
+        nonlocal notify_calls
+        notify_calls += 1
+        raise RuntimeError("network down")
+
+    async def fake_updates(buf):
+        return {"errcode": -14, "errmsg": "session timeout"}
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+        if len(delays) >= 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(channel, "_notify_start", fake_notify_start)
+    monkeypatch.setattr(channel, "_get_updates", fake_updates)
+    monkeypatch.setattr(wechat_clawbot.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await channel._worker_loop()
+
+    assert delays == [5.0, 10.0, 20.0]
+    assert notify_calls == 4  # 启动 1 次 + 每次 -14 重试 1 次
+    assert channel._token == "test-token"
+    data = await channel.store.read()
+    assert data["enabled"] is True
+
+
+async def test_notify_start_uses_ilink_endpoint(tmp_path):
+    channel = _channel(tmp_path)
+    captured: list[dict] = []
+
+    async def handler(request: httpx.Request):
+        captured.append(
+            {
+                "path": request.url.path,
+                "auth": request.headers.get("Authorization"),
+                "body": json.loads(request.content or b"{}"),
+            }
+        )
+        return httpx.Response(200, json={"ret": 0})
+
+    _client(channel, handler)
+    try:
+        assert (await channel._notify_start())["ret"] == 0
+    finally:
+        await channel._http.aclose()
+    assert captured[0]["path"] == "/ilink/bot/msg/notifystart"
+    assert captured[0]["auth"] == "Bearer test-token"
+    assert captured[0]["body"] == {
+        "base_info": {"channel_version": wechat_clawbot.CHANNEL_VERSION}
+    }
+
+
+async def test_sendmessage_session_timeout_keeps_login_state(tmp_path):
+    channel = _channel(tmp_path)
+
+    async def handler(request: httpx.Request):
+        return httpx.Response(
+            200, json={"errcode": -14, "errmsg": "session timeout"}
+        )
+
+    _client(channel, handler)
+    try:
+        assert await channel._send_message("u@im.wechat", "ctx", "你好") is False
+    finally:
+        await channel._http.aclose()
+    assert channel._token == "test-token"
+    assert channel._login_state["status"] != "expired"

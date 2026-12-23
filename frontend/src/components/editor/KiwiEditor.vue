@@ -781,14 +781,33 @@ const themePaperColor = computed(() => {
   return custom ? 'rgb(var(--theme-surface))' : ''
 })
 
+/**
+ * 用户在「页面设置」里显式选择的纸张背景色。
+ * - 普通模式默认「跟随主题」返回空串，由主题纸张接管；纯白 / 米色 / 浅灰 / 护眼绿返回具体颜色。
+ * - DOCX 模式「默认」跟随主题，其余背景色显式覆盖主题。
+ */
+const customPaperColor = computed(() => {
+  if (isDocx.value) {
+    return docxPrefs.value.background === 'default'
+      ? ''
+      : docxBackgroundColor(docxPrefs.value.background)
+  }
+  return pageBackgroundColor(pagePrefs.value.background)
+})
+
 const sheetStyle = computed(() => {
+  const paperVars = customPaperColor.value
+    ? { '--kiwi-paper-bg': customPaperColor.value }
+    : {}
   if (isDocx.value) {
     const prefs = docxPrefs.value
     const margins = prefs.margins
     const indent = prefs.firstLineIndent
     const fixedLine = prefs.lineHeightMode === 'fixed'
     const paperColor =
-      themePaperColor.value || docxBackgroundColor(prefs.background)
+      customPaperColor.value ||
+      themePaperColor.value ||
+      docxBackgroundColor('default')
     return {
       width: `${paper.value.width}cm`,
       maxWidth: '100%',
@@ -796,6 +815,7 @@ const sheetStyle = computed(() => {
       padding: `${margins.top}cm ${margins.right}cm ${margins.bottom}cm ${margins.left}cm`,
       background: paperColor,
       '--doc-bg': paperColor,
+      ...paperVars,
       '--doc-font': docxFontStack(prefs.font),
       '--doc-size': `${prefs.size}px`,
       '--doc-line': fixedLine ? `${(prefs.lineHeightFixed * 4) / 3}px` : String(prefs.lineHeight),
@@ -810,12 +830,13 @@ const sheetStyle = computed(() => {
     }
   }
   const paperColor =
-    themePaperColor.value || pageBackgroundColor(pagePrefs.value.background)
+    customPaperColor.value || themePaperColor.value || '#ffffff'
   return {
     width: '100%',
     maxWidth: `${pageWidthMax(pagePrefs.value.width)}px`,
     background: paperColor,
     '--doc-bg': paperColor,
+    ...paperVars,
     '--doc-size': `${pagePrefs.value.fontSize}px`,
     '--doc-line': String(pagePrefs.value.lineHeight),
     zoom: `${docxZoom.value}%`,
@@ -2982,7 +3003,11 @@ defineExpose({
             <slot name="header" />
           </div>
 
-        <div class="editor-sheet" :style="sheetStyle">
+        <div
+          class="editor-sheet"
+          :class="{ 'kiwi-paper-custom': !!customPaperColor }"
+          :style="sheetStyle"
+        >
           <div
             v-if="headerVisible"
             class="docx-page-head"

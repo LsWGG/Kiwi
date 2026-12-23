@@ -25,6 +25,7 @@ class PushSettingsIn(BaseModel):
     enabled: bool | None = None
     reminder_hour: int | None = Field(default=None, ge=0, le=23)
     weekly_report: bool | None = None
+    clawbot_enabled: bool | None = None
 
 
 class PushDeviceOut(BaseModel):
@@ -47,9 +48,13 @@ class PushStatusOut(BaseModel):
     subscriptions: list[PushDeviceOut]
     last_daily_date: date | None
     last_weekly_date: date | None
+    clawbot_connected: bool = False
+    clawbot_ready: bool = False
+    clawbot_enabled: bool = False
 
 
 class PushResultOut(BaseModel):
     sent: int
     failed: int
     removed: int = 0
+    clawbot: bool = False

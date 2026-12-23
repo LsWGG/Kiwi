@@ -41,6 +41,9 @@ from app.repositories import (
 )
 from app.schemas.study import (
     ActiveSessionOut,
+    AnkiCardOut,
+    AnkiDeckOut,
+    AnkiDeckRenameIn,
     AnkiImportOut,
     AnnotationIn,
     AnnotationOut,
@@ -77,6 +80,15 @@ from app.schemas.study import (
     WeeklyReportOut,
 )
 from app.services import mock_exam as mock_service
+from app.services.anki_decks import (
+    AnkiDeckError,
+    count_anki_cards,
+    delete_anki_card,
+    delete_anki_deck,
+    list_anki_cards,
+    list_anki_decks,
+    rename_anki_deck,
+)
 from app.services.anki_export import (
     QUESTION_TYPE_LABELS,
     build_anki_package,
@@ -94,6 +106,7 @@ from app.services.study_engine import (
     adjust_study_plan,
     build_weak_topic_drill,
     finish_session,
+    generate_anki_question,
     generate_drill_question,
     generate_drill_question_for_session,
     generate_variant,
@@ -289,11 +302,36 @@ async def delete_exam_template(
 @router.post("/sessions", response_model=SessionStartOut)
 async def start_session(
     kb_id: uuid.UUID,
-    mode: str = Query(default="drill", pattern="^(drill|review)$"),
+    mode: str = Query(default="drill", pattern="^(drill|review|anki)$"),
     question_type: str | None = Query(default=None),
     topic_slug: str | None = Query(default=None),
+    deck: str | None = Query(default=None),
     session: AsyncSession = Depends(get_session),
 ):
+    if mode == "anki":
+        name = (deck or topic_slug or "").strip()
+        if not name:
+            raise HTTPException(400, "请选择要练习的 Anki 牌组")
+        if len(name) > 120:
+            raise HTTPException(400, "牌组名过长，暂不支持练习")
+        total = await count_anki_cards(session, kb_id, name)
+        if total <= 0:
+            raise HTTPException(404, "牌组不存在或已无卡片")
+        try:
+            question = await generate_anki_question(kb_id, name)
+        except StudyEngineError as e:
+            raise HTTPException(400, str(e)) from e
+        sess = await StudySessionRepo(session).create(
+            kb_id, "anki", topic_slug=name, last_question_id=question.id
+        )
+        await session.commit()
+        return SessionStartOut(
+            session_id=sess.id,
+            mode="anki",
+            size=min(10, total),
+            question=question,
+            deck=name,
+        )
     try:
         question = await generate_drill_question(kb_id, mode, question_type, topic_slug)
     except StudyEngineError as e:
@@ -350,12 +388,21 @@ async def active_session(
                     page.slug if page else None,
                     page.title if page else None,
                 )
+    is_anki = (sess.mode or "") == "anki"
+    deck = sess.topic_slug if is_anki else None
+    size = 10
+    if is_anki and deck:
+        cards = await count_anki_cards(session, kb_id, deck)
+        if cards > 0:
+            size = min(10, cards)
     return ActiveSessionOut(
         session_id=sess.id,
         mode=sess.mode or "drill",
         answered_count=total,
         correct_count=correct,
+        size=size,
         question=pending,
+        deck=deck,
     )
 
 
@@ -832,6 +879,69 @@ async def import_anki(
         media_files=result.media_files,
         decks=result.decks,
     )
+
+
+# ---------- Anki 牌组管理与练习 ----------
+@router.get("/anki/decks", response_model=list[AnkiDeckOut])
+async def anki_decks(
+    kb_id: uuid.UUID, session: AsyncSession = Depends(get_session)
+):
+    """列出当前知识库已导入的 Anki 牌组与题型分布。"""
+    return await list_anki_decks(session, kb_id)
+
+
+@router.get("/anki/decks/cards", response_model=list[AnkiCardOut])
+async def anki_deck_cards(
+    kb_id: uuid.UUID,
+    deck: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+):
+    """查看某个导入牌组内的卡片。"""
+    try:
+        return await list_anki_cards(session, kb_id, deck, limit=limit, offset=offset)
+    except AnkiDeckError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.patch("/anki/decks")
+async def anki_deck_rename(
+    kb_id: uuid.UUID,
+    payload: AnkiDeckRenameIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """重命名导入的牌组（同步更新本组中的卡片）。"""
+    try:
+        updated = await rename_anki_deck(session, kb_id, payload.deck, payload.name)
+    except AnkiDeckError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"deck": payload.name.strip(), "updated": updated}
+
+
+@router.delete("/anki/decks")
+async def anki_deck_delete(
+    kb_id: uuid.UUID,
+    deck: str = Query(min_length=1, max_length=200),
+    session: AsyncSession = Depends(get_session),
+):
+    """删除导入的牌组及其全部卡片。"""
+    deleted = await delete_anki_deck(session, kb_id, deck)
+    return {"deck": deck.strip(), "deleted": deleted}
+
+
+@router.delete("/anki/cards/{question_id}")
+async def anki_card_delete(
+    question_id: uuid.UUID,
+    kb_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    """删除导入牌组中的单张卡片。"""
+    try:
+        deck = await delete_anki_card(session, kb_id, question_id)
+    except AnkiDeckError as e:
+        raise HTTPException(404, str(e)) from e
+    return {"id": str(question_id), "deck": deck, "deleted": 1}
 
 
 @router.get("/report/weekly", response_model=WeeklyReportOut)

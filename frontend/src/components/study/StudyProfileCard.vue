@@ -187,7 +187,7 @@ watch(() => study.templates, () => {}, { deep: true })
 </script>
 
 <template>
-  <div class="kiwi-card p-6 animate-fade-up">
+  <div class="kiwi-card p-6 2xl:p-8 animate-fade-up">
     <div class="flex items-center gap-3 mb-6">
       <span
         class="w-10 h-10 rounded-xl bg-gradient-to-br from-kiwi-100 to-white border border-kiwi-100 text-kiwi-600 grid place-items-center"
@@ -209,7 +209,7 @@ watch(() => study.templates, () => {}, { deep: true })
       </button>
     </div>
 
-    <div class="space-y-6">
+    <div class="grid gap-6 2xl:grid-cols-2 2xl:gap-x-8 2xl:gap-y-5">
       <!-- 目标类型 -->
       <section>
         <p class="text-xs font-medium text-slate-500 mb-2">学习目标</p>
@@ -373,7 +373,7 @@ watch(() => study.templates, () => {}, { deep: true })
         </div>
       </section>
 
-      <div class="grid md:grid-cols-2 gap-6">
+      <div class="grid gap-6 md:grid-cols-2 2xl:col-span-2">
         <!-- 关注知识点 -->
         <section>
           <p class="text-xs font-medium text-slate-500 mb-2">关注知识点（优先出题）</p>

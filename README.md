@@ -37,14 +37,16 @@ Most tools stop at “captured.” Kiwi keeps asking: **How do you know you have
 
 - **Note workspace**: docs, databases, sheets, imports, links, canvas, and notebooks share folders, tags, templates, and bidirectional links.
 - **Two editing modes**: switch the same Markdown between the standard editor and DOCX—block-based writing, interactive blocks, and formal layout in one document.
-- **Theme plugins**: import declarative theme packages with color tokens, background images, panel opacity, glass blur, and typography; the built-in Classic and Aurora themes restyle the editor, canvas, tables, and component plugins together.
+- **Theme plugins**: import declarative theme packages with color tokens, background images / video, panel opacity, glass blur, and typography; the built-in Classic and Aurora themes restyle the editor, canvas, tables, and component plugins together. More themes and component plugins live in [`kiwi-timer-plugins`](https://github.com/LsWGG/kiwi-timer-plugins).
 - **Executable code blocks**: Python runs in a bubblewrap sandbox, with output and exit code kept in the document; HTML / JS previews inside an isolated iframe.
-- **Advanced capabilities**: voice transcription, sticky note windows, component plugins, read-only sharing, sheets with OCR, hybrid retrieval QA, todo hub, and typed exports.
+- **Advanced capabilities**: voice transcription, sticky note windows (including link notes), component plugins, read-only sharing, sheets with OCR, todo hub, and typed exports; media uses object storage (S3 / MinIO by default) and backups include stored objects.
 - **Compilation jobs**: every eligible note compiles into the Wiki—todo hubs, read-only imports, and database row notes are skipped—with job progress and affected pages tracked.
 - **Structured Wiki**: schema-driven, incrementally updated, source-cited, with health checks and one-click rebuild.
 - **Knowledge star map**: explore page relationships as a star map; node size reflects citation count.
-- **Learning loop**: profile → plan → progressive practice → spaced repetition → mock exam → mistake notebook.
-- **Answers with sources**: retrieval across the Wiki and notes, with persistent chat sessions and inline citations; answers are traceable and can be saved as new pages.
+- **Learning loop**: profile → plan → progressive practice → FSRS spaced repetition → mock exam → mistake notebook, with Anki deck management / practice plus Web Push and ClawBot reminders and weekly reports.
+- **Answers with sources**: retrieval across the Wiki and notes with persistent chat sessions, inline citations, stop / continue generation, and a draggable Agent flow canvas; write operations require confirmation and can be undone.
+- **ClawBot channel**: scan to connect WeChat ClawBot in Settings, ask questions, confirm writes, and schedule pushes from WeChat, with Agent tools for listing and scheduling pushes.
+- **Desktop pet**: ships a built-in kiwi pet, supports a multi-pet library, zip import / export, action choreography (trigger / animation / lines / weight / duration), and custom SVG artwork; reacts intelligently to study mode, idle time, and interaction, with drag-to-move position memory, click bubbles, and context menu. See [docs/PET_SPEC.md](docs/PET_SPEC.md).
 
 ## Interface
 
@@ -98,10 +100,10 @@ A standalone Windows x64 build wraps the same app in a WebView2 window and bundl
 Download `Kiwi-Setup-<version>.exe` from Releases, or build it on Windows 10/11 x64:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Version 1.1.1
+powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Version 1.2.0
 ```
 
-See [docs/WINDOWS.md](docs/WINDOWS.md) for installation, offline boundaries, local code execution, backup/restore, and troubleshooting.
+See [docs/WINDOWS.md](docs/WINDOWS.md) for installation, offline boundaries, local code execution, backup/restore, and troubleshooting, and [docs/WECHAT.md](docs/WECHAT.md) for ClawBot.
 
 ## Docker deployment
 

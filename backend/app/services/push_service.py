@@ -321,6 +321,35 @@ def test_payload() -> dict:
 # ---------------------------------------------------------------- 调度
 
 
+async def _clawbot_state() -> dict:
+    from app.services import wechat_clawbot
+
+    return await wechat_clawbot.get_channel().reminder_state()
+
+
+async def _deliver(
+    session: AsyncSession,
+    payload: dict,
+    *,
+    has_push: bool,
+    use_clawbot: bool,
+) -> dict:
+    """向所有可用渠道投递一条提醒；ClawBot 与 Web Push 可同时开启。"""
+    result: dict | None = None
+    if has_push:
+        result = await send_push(session, payload)
+    if use_clawbot:
+        from app.services import wechat_clawbot
+
+        text = f"{payload['title']}\n{payload['body']}"
+        sent = await wechat_clawbot.get_channel().send_reminder(text)
+        if result is None:
+            result = {"sent": 0, "failed": 0, "removed": 0}
+        result["clawbot"] = bool(sent)
+    assert result is not None
+    return result
+
+
 async def run_push_tick(
     session: AsyncSession, *, local_now: datetime | None = None
 ) -> dict | None:
@@ -332,7 +361,10 @@ async def run_push_tick(
     row = await session.get(SystemSettings, SYSTEM_SETTINGS_ID)
     if row is None or not row.push_enabled:
         return None
-    if not await active_subscription_count(session):
+    has_push = bool(await active_subscription_count(session))
+    claw = await _clawbot_state()
+    use_clawbot = bool(claw.get("enabled") and claw.get("ready"))
+    if not has_push and not use_clawbot:
         return None
 
     local_now = local_now or datetime.now().astimezone()
@@ -342,7 +374,12 @@ async def run_push_tick(
     if local_now.hour >= row.push_reminder_hour and row.push_last_daily_date != today:
         summary = await due_summary(session)
         if summary["due_reviews"] or summary["open_todos"]:
-            result["daily"] = await send_push(session, daily_payload(summary))
+            result["daily"] = await _deliver(
+                session,
+                daily_payload(summary),
+                has_push=has_push,
+                use_clawbot=use_clawbot,
+            )
         row.push_last_daily_date = today
         await session.commit()
 
@@ -353,7 +390,12 @@ async def run_push_tick(
         and row.push_last_weekly_date != today
     ):
         stats = await weekly_stats(session)
-        result["weekly"] = await send_push(session, weekly_payload(stats))
+        result["weekly"] = await _deliver(
+            session,
+            weekly_payload(stats),
+            has_push=has_push,
+            use_clawbot=use_clawbot,
+        )
         row.push_last_weekly_date = today
         await session.commit()
 
