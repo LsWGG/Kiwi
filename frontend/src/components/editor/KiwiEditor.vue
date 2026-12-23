@@ -296,7 +296,7 @@ const TABLE_BG_COLORS = [
  * 导致 Vue 更新表格外的节点时丢失插入位置。只读时仅隐藏浮层。
  */
 function shouldShowFormatBubble({ editor: ed }: { editor: Editor }): boolean {
-  if (props.readonly || ed.isActive('table')) return false
+  if (props.readonly || selectionInTable(ed)) return false
   // 只在选中文本时展示格式气泡；光标停在空处时不打扰阅读与输入。
   const { selection } = ed.state
   return (
@@ -309,7 +309,7 @@ function shouldShowFormatBubble({ editor: ed }: { editor: Editor }): boolean {
 function shouldShowTableBubble({ editor: ed }: { editor: Editor }): boolean {
   // 仅光标停在表格里时不弹操作气泡（会挡住单元格内容）；
   // 选中单元格文字或跨单元格选区时才展示。
-  return !props.readonly && ed.isActive('table') && !ed.state.selection.empty
+  return !props.readonly && selectionInTable(ed) && !ed.state.selection.empty
 }
 
 /**
@@ -2903,6 +2903,7 @@ defineExpose({
     <BubbleMenu
       v-if="editor"
       :editor="editor"
+      plugin-key="tableBubbleMenu"
       :should-show="shouldShowTableBubble"
       :tippy-options="bubbleTippyOptions('top-start')"
       :data-rev="editorRevision"

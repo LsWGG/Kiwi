@@ -291,6 +291,9 @@ test.describe('笔记工作区', () => {
     await expect.poll(inside, { timeout: 5_000 }).toBe(true)
 
     // 重新打开同一篇笔记命中的是已有浮窗，也应保持可见。
+    // 900px 已进入窄屏模式，目录收进抽屉，需要先打开目录。
+    await page.getByTitle('打开目录').click()
+    await expect(row).toBeVisible()
     await row.click({ button: 'right' })
     await page.getByRole('button', { name: '贴一贴（浮窗）' }).click()
     await expect(sticky).toHaveCount(1)

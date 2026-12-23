@@ -43,7 +43,13 @@ test.describe('编辑器增强', () => {
 
     const editor = page.locator('.ProseMirror').first()
     await expect(editor).toBeVisible()
-    await editor.locator('td', { hasText: 'A' }).first().click()
+    // 表格上下文菜单只选中单元格内容时出现（仅光标停在单元格内不弹出）。
+    const cellA = editor.locator('td', { hasText: 'A' }).first()
+    const cellBox = (await cellA.boundingBox())!
+    await page.mouse.move(cellBox.x + 8, cellBox.y + cellBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(cellBox.x + 30, cellBox.y + cellBox.height / 2)
+    await page.mouse.up()
 
     // 表格操作只在上下文菜单里出现一次，工具栏不再重复提供。
     await expect(page.getByTitle('在上方插入行')).toHaveCount(1)
