@@ -130,6 +130,7 @@ def test_build_app_env_desktop_defaults(runtime, tmp_path):
     )
     assert env["KIWI_DESKTOP_MODE"] == "true"
     assert env["KIWI_OFFLINE_MODE"] == "true"
+    assert env["KIWI_MEDIA_BACKEND"] == "local"
     assert env["KIWI_EMBED_PROVIDER"] == "none"
     assert env["KIWI_WHISPER_ENABLED"] == "false"
     assert env["KIWI_KB_SCHEDULER_ENABLED"] == "false"

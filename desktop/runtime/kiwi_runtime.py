@@ -686,6 +686,8 @@ def build_app_env(
         "KIWI_FRONTEND_DIST": str(paths.frontend_dist),
         "KIWI_DESKTOP_SETTINGS_PATH": str(paths.data_dir / "desktop-settings.json"),
         "KIWI_UPLOAD_DIR": str(paths.data_dir / "uploads"),
+        # 桌面版是单机离线应用：媒体写入本地数据目录，不连接 S3 / MinIO。
+        "KIWI_MEDIA_BACKEND": "local",
         "KIWI_BACKUP_DIR": str(paths.data_dir / "backups"),
         "KIWI_WHISPER_MODEL_DIR": str(paths.data_dir / "models" / "whisper"),
         "KIWI_WHISPER_ENABLED": "false",
