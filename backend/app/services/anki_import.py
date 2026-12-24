@@ -337,22 +337,44 @@ def _answer_indexes(value: str, options: list[str]) -> list[int]:
     text = str(value or "").strip()
     if not text or not options:
         return []
-    indexes = {
-        ord(match.group(1)) - ord("A")
-        for match in re.finditer(r"(?<![A-Za-z])([A-H])(?![A-Za-z])", text)
-    }
-    if not indexes:
-        compact = re.sub(r"[\s,，、;；/|·.。]+", "", text)
-        if re.fullmatch(r"[A-H]{1,8}", compact) or (
-            len(compact) <= 2 and re.fullmatch(r"[a-h]+", compact)
+
+    def _indexes_from_letters(letters: str) -> list[int]:
+        indexes = {ord(ch.upper()) - ord("A") for ch in letters}
+        return sorted(index for index in indexes if 0 <= index < len(options))
+
+    # 优先解析「A. 选项全文」这类带选项前缀的答案，不能继续扫描全文里的字母
+    # （如题干/选项文本中的“活动B”会被误判成多选）。
+    label = re.match(
+        r"^(?:[\(（]\s*([A-Ha-h])\s*[\)）]|([A-Ha-h])\s*[.．、\)）:：])\s*(.*)$",
+        text,
+        re.S,
+    )
+    if label:
+        letter = (label.group(1) or label.group(2) or "").upper()
+        rest = (label.group(3) or "").strip()
+        result = _indexes_from_letters(letter)
+        if rest and re.fullmatch(
+            r"[A-Ha-h](?:\s*[,，、;；/|]?\s*[A-Ha-h])*[.。]?", rest
         ):
-            indexes = {
-                ord(ch.upper()) - ord("A")
-                for ch in compact
-            }
-    indexes = {index for index in indexes if 0 <= index < len(options)}
-    if indexes:
-        return sorted(indexes)
+            result = sorted(set(result) | set(_indexes_from_letters(rest)))
+        if result:
+            return result
+
+    # 纯字母答案：A / B / AB / A、C / a（大小写均可，但避免把英文单词当选项）。
+    compact = re.sub(r"[\s,，、;；/|·.。]+", "", text)
+    if re.fullmatch(r"[A-H]{1,8}", compact) or (
+        len(compact) <= 2 and re.fullmatch(r"[a-h]+", compact)
+    ):
+        result = _indexes_from_letters(compact)
+        if result:
+            return result
+
+    # 「选 B」「选择 A、C」等明确表述。
+    for match in re.finditer(r"(?:应?选|选择)\s*[：:]?\s*([A-Ha-h]{1,8})", text):
+        result = _indexes_from_letters(match.group(1))
+        if result:
+            return result
+
     normalized = re.sub(r"\s+", "", text)
     if normalized:
         for index, option in enumerate(options):
@@ -876,14 +898,16 @@ async def import_anki_package(
         .all()
     )
     by_fingerprint = {row.fingerprint: row for row in existing_rows}
-    by_note_id: dict[str, StudyQuestion] = {}
+    # 不同牌组文件可能复用同一 Anki note id（第三方导出的牌组常见），
+    # 重导入更新必须限定在同一牌组内，否则会把别的牌组卡片改到当前牌组。
+    by_deck_note_id: dict[tuple[str, str], StudyQuestion] = {}
     by_deck_question: dict[tuple[str, str], StudyQuestion] = {}
     for row in existing_rows:
         qj = row.question_json or {}
-        note_id = str(qj.get("anki_note_id") or "")
-        if note_id:
-            by_note_id.setdefault(note_id, row)
         deck = str(qj.get("deck") or "")
+        note_id = str(qj.get("anki_note_id") or "")
+        if deck and note_id:
+            by_deck_note_id.setdefault((deck, note_id), row)
         question_key = _question_key(str(qj.get("question") or ""))
         if deck and question_key:
             by_deck_question.setdefault((deck, question_key), row)
@@ -903,7 +927,11 @@ async def import_anki_package(
         if refs:
             question_json["media"] = refs
         note_id = str(card.question_json.get("anki_note_id") or "")
-        target = by_note_id.get(note_id) if note_id else None
+        target = (
+            by_deck_note_id.get((card.deck, note_id))
+            if note_id
+            else None
+        )
         if target is None:
             target = by_deck_question.get((card.deck, _question_key(card.question)))
         if target is not None:

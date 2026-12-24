@@ -243,3 +243,54 @@ def test_reparse_stored_short_answer_card_recovers_options():
     assert fixed["question_type"] == "single_choice"
     assert fixed["options"][0] == "规划质量管理、管理质量、控制质量"
     assert fixed["answer_json"] == {"correct_index": 0}
+
+
+def test_answer_with_option_text_containing_letters_stays_single_choice():
+    card = _parse(
+        "关键路径活动 B 延误时应优先采取哪项措施？",
+        "A. 启动快速跟进策略，将活动B与后续活动并行执行"
+        "<br>B. 重新评估活动B的依赖关系"
+        "<br>C. 调整非关键路径资源"
+        "<br>D. 对活动B实施赶工"
+        "<br>正确答案：A. 启动快速跟进策略，将活动B与后续活动并行执行"
+        "<br>解析：没有预算无法赶工，优先快速跟进。",
+    )
+    assert card is not None
+    assert card.question_type == "single_choice"
+    assert card.answer_json == {"correct_index": 0}
+
+
+async def test_import_same_note_id_across_decks_does_not_hijack_cards(client, kb):
+    from app.services.anki_export import AnkiCard, build_anki_package
+
+    def package(deck: str, text: str) -> bytes:
+        return build_anki_package(
+            [
+                AnkiCard(
+                    key="shared-note-id",
+                    deck=deck,
+                    front_html=(
+                        f"<div>{text}</div>"
+                        "<div>A第一项</div><div>B第二项</div>"
+                    ),
+                    back_html="<div>答案：A</div>",
+                    tags=[],
+                    sort_field=text,
+                )
+            ],
+            deck,
+            created_at=FIXED_TIME,
+        )
+
+    for deck, text in (("牌组甲", "甲的问题？"), ("牌组乙", "乙的问题？")):
+        resp = await client.post(
+            f"/api/study/import/anki?kb_id={kb['id']}",
+            files={"file": ("deck.apkg", package(deck, text), "application/octet-stream")},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["imported"] == 1
+        assert resp.json()["updated"] == 0
+
+    decks = (await client.get(f"/api/study/anki/decks?kb_id={kb['id']}")).json()
+    counts = {item["name"]: item["count"] for item in decks}
+    assert counts == {"牌组甲": 1, "牌组乙": 1}
