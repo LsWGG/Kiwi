@@ -1,7 +1,7 @@
 import { test, expect } from './fixtures'
 
 const KB_ID = '44444444-4444-4444-8444-444444444444'
-const DECK = '软考高项::第1章'
+const DECK = '软考高项 / 第1章'
 
 function question(id: string, type: string, text: string, options: string[] = []) {
   return {
@@ -253,12 +253,12 @@ test('学习模式 Anki 牌组可查看卡片、重命名并按牌组练习', as
 
   // 重命名牌组
   await deckCard.getByTitle('重命名牌组').click()
-  await deckCard.locator('input').fill('软考高项::改名')
+  await deckCard.locator('input').fill('软考高项 / 改名')
   await deckCard.getByRole('button', { name: '保存' }).click()
-  await expect(page.getByText('软考高项::改名').first()).toBeVisible()
+  await expect(page.getByText('软考高项 / 改名').first()).toBeVisible()
 
   // 按牌组开始练习
-  const renamedRow = page.locator('.kiwi-card').filter({ hasText: '软考高项::改名' }).first()
+  const renamedRow = page.locator('.kiwi-card').filter({ hasText: '软考高项 / 改名' }).first()
   await renamedRow.getByRole('button', { name: '开始练习' }).click()
   await expect(page.getByText('1 + 1 等于？')).toBeVisible()
   await expect(page.getByText('Anki 牌组').first()).toBeVisible()

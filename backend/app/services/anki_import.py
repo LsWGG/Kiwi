@@ -44,10 +44,46 @@ TRUE_FALSE_OPTIONS = {
 }
 
 _CLOZE_RE = re.compile(r"\{\{c\d+::(.*?)(?:::[^{}]*)?\}\}", re.DOTALL)
-_OPTION_RE = re.compile(r"^([A-Za-z])[.、)．]\s*(.+)$")
-_ANSWER_RE = re.compile(r"^(?:答案|正确答案|参考答案)\s*[:：]\s*(.*)$")
-_EXPLANATION_RE = re.compile(r"^(?:解析|解释)\s*[:：]\s*(.*)$")
+_OPTION_FIELD_PATTERNS = (
+    re.compile(r"^(?:option|choice|opt|选项|选择)?[\s_\-]*([A-H])$", re.I),
+    re.compile(r"^([A-H])[\s_\-]*(?:选项|option|choice)$", re.I),
+)
+# 选项行支持：A. xxx / A、xxx / A) xxx / (A) xxx / A xxx / A规划xxx（字母后直接中文）
+_OPTION_LINE_RE = re.compile(
+    r"^\s*(?:[\(（]\s*([A-Ha-h])\s*[\)）]"
+    r"|([A-Ha-h])\s*(?:[.．、\)）:：]|\s+|(?=[^\sA-Za-z0-9])))"
+    r"\s*(.+?)\s*$"
+)
+_INLINE_OPTION_RE = re.compile(
+    r"(?:^|(?<=\s))([A-Ha-h])\s*"
+    r"(?:[.．、\)）:：]|\s+|(?=[^\sA-Za-z0-9]))\s*"
+)
+_ANSWER_RE = re.compile(
+    r"^(?:答案|正确答案|参考答案|answer|correct\s*answer)\s*[:：]?\s*(.*)$", re.I
+)
+_EXPLANATION_RE = re.compile(r"^(?:答案解析|解析|解释|explanation)\s*[:：]\s*(.*)$", re.I)
 _SOUND_RE = re.compile(r"\[sound:([^\]]+)\]")
+_BLANK_RE = re.compile(r"_{2,}|＿{2,}|[（(]\s*[）)]")
+_BOOL_TOKENS = {
+    "正确": 0,
+    "对": 0,
+    "是": 0,
+    "√": 0,
+    "✓": 0,
+    "true": 0,
+    "t": 0,
+    "yes": 0,
+    "y": 0,
+    "错误": 1,
+    "错": 1,
+    "否": 1,
+    "×": 1,
+    "✗": 1,
+    "false": 1,
+    "f": 1,
+    "no": 1,
+    "n": 1,
+}
 
 
 class AnkiImportError(ValueError):
@@ -80,6 +116,7 @@ class AnkiImportResult:
     skipped: int
     media_files: int
     decks: list[str]
+    updated: int = 0
 
 
 class _HtmlText(HTMLParser):
@@ -181,6 +218,13 @@ def _clean_tags(raw: str) -> list[str]:
     return tags[:MAX_TAGS]
 
 
+def normalize_deck_name(value: str) -> str:
+    """把 Anki 子牌组层级分隔符 ``::`` 转为更易读的「 / 」。"""
+    text = re.sub(r"\s*::\s*", " / ", str(value or "").strip())
+    text = re.sub(r"(?:\s*/\s*)+", " / ", text).strip(" /")
+    return text[:120] or "未分类"
+
+
 def _difficulty(tags: list[str]) -> str:
     for tag in tags:
         if tag.startswith("difficulty::"):
@@ -190,61 +234,187 @@ def _difficulty(tags: list[str]) -> str:
     return "basic"
 
 
-def _split_options(lines: list[str]) -> tuple[list[str], int]:
-    """从题干尾部识别连续的 A/B/C… 选项，返回 (选项, 题干行数)。"""
-    parsed: list[tuple[str, str]] = []
-    index = len(lines)
-    while index > 0:
-        match = _OPTION_RE.match(lines[index - 1])
-        if not match:
-            break
-        parsed.insert(0, (match.group(1).upper(), match.group(2).strip()))
-        index -= 1
-    letters = [letter for letter, _ in parsed]
-    expected = [chr(ord("A") + i) for i in range(len(parsed))]
-    if len(parsed) >= 2 and letters == expected:
-        return [text for _, text in parsed], index
-    return [], len(lines)
+def _strip_option_prefix(line: str) -> str:
+    text = line.strip()
+    while text[:2] in ("- ", "• ", "* "):
+        text = text[2:].strip()
+    return text
+
+
+def _parse_option_line(line: str) -> tuple[str, str] | None:
+    text = _strip_option_prefix(line)
+    match = _OPTION_LINE_RE.match(text)
+    if not match:
+        return None
+    letter = (match.group(1) or match.group(2) or "").upper()
+    body = (match.group(3) or "").strip()
+    if not letter or not body:
+        return None
+    return letter, body
+
+
+def _parse_inline_options(line: str) -> list[str] | None:
+    text = _strip_option_prefix(line)
+    matches = list(_INLINE_OPTION_RE.finditer(text))
+    if len(matches) < 2:
+        return None
+    letters = [match.group(1).upper() for match in matches]
+    if letters != [chr(ord("A") + index) for index in range(len(letters))]:
+        return None
+    options: list[str] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        body = text[match.end() : end].strip()
+        if not body:
+            return None
+        options.append(body)
+    return options
+
+
+def _extract_options(lines: list[str]) -> tuple[list[str], list[str]]:
+    """从文本行中识别连续的 A/B/C… 选项块，返回 (选项, 剩余行)。
+
+    选项块可以在任意位置（常见于背面字段放在答案之前）；兼容带标点、
+    空白分隔、字母后直接跟中文（如 ``A规划质量管理、管理质量、控制质量``）
+    以及同一行内用空格分隔的多个选项。
+    """
+    runs: list[tuple[int, int, list[str]]] = []
+    index = 0
+    while index < len(lines):
+        first = _parse_option_line(lines[index])
+        if first and first[0] == "A":
+            options = [first[1]]
+            cursor = index + 1
+            expected = "B"
+            while cursor < len(lines) and expected <= "H":
+                parsed = _parse_option_line(lines[cursor])
+                if not parsed or parsed[0] != expected:
+                    break
+                options.append(parsed[1])
+                expected = chr(ord(expected) + 1)
+                cursor += 1
+            if len(options) >= 2:
+                runs.append((index, cursor, options))
+                index = cursor
+                continue
+        index += 1
+    if runs:
+        start, end, options = max(runs, key=lambda item: (len(item[2]), -item[0]))
+        return options, lines[:start] + lines[end:]
+    for index, line in enumerate(lines):
+        inline = _parse_inline_options(line)
+        if inline:
+            return inline, lines[:index] + lines[index + 1 :]
+    return [], list(lines)
+
+
+def _option_field_indexes(field_names: list[str] | None) -> list[tuple[str, int]]:
+    matches: list[tuple[str, int]] = []
+    for index, raw_name in enumerate(field_names or []):
+        name = str(raw_name or "").strip()
+        if not name:
+            continue
+        for pattern in _OPTION_FIELD_PATTERNS:
+            match = pattern.match(name)
+            if match:
+                matches.append((match.group(1).upper(), index))
+                break
+    if len(matches) >= 2:
+        letters = [letter for letter, _ in matches]
+        if letters == [chr(ord("A") + index) for index in range(len(letters))]:
+            return matches
+    return []
+
+
+def _boolean_index(value: str) -> int | None:
+    text = str(value or "").strip().strip(" \t\r\n。.!！;；：:")
+    if not text:
+        return None
+    return _BOOL_TOKENS.get(text.lower())
 
 
 def _answer_indexes(value: str, options: list[str]) -> list[int]:
-    letters = re.findall(r"(?<![A-Za-z])([A-Z])(?![A-Za-z])", value or "")
-    indexes = sorted(
-        {
-            ord(letter) - ord("A")
-            for letter in letters
-            if 0 <= ord(letter) - ord("A") < len(options)
-        }
-    )
+    text = str(value or "").strip()
+    if not text or not options:
+        return []
+    indexes = {
+        ord(match.group(1)) - ord("A")
+        for match in re.finditer(r"(?<![A-Za-z])([A-H])(?![A-Za-z])", text)
+    }
+    if not indexes:
+        compact = re.sub(r"[\s,，、;；/|·.。]+", "", text)
+        if re.fullmatch(r"[A-H]{1,8}", compact) or (
+            len(compact) <= 2 and re.fullmatch(r"[a-h]+", compact)
+        ):
+            indexes = {
+                ord(ch.upper()) - ord("A")
+                for ch in compact
+            }
+    indexes = {index for index in indexes if 0 <= index < len(options)}
     if indexes:
-        return indexes
-    normalized = re.sub(r"\s+", "", value or "")
-    for index, option in enumerate(options):
-        if normalized and normalized == re.sub(r"\s+", "", option):
-            return [index]
+        return sorted(indexes)
+    normalized = re.sub(r"\s+", "", text)
+    if normalized:
+        for index, option in enumerate(options):
+            if normalized == re.sub(r"\s+", "", str(option)):
+                return [index]
     return []
+
+
+def _match_option_text(value: str, options: list[str]) -> int | None:
+    normalized = re.sub(r"\s+", "", str(value or ""))
+    if not normalized:
+        return None
+    for index, option in enumerate(options):
+        option_text = re.sub(r"\s+", "", str(option))
+        if option_text and normalized == option_text:
+            return index
+    for index, option in enumerate(options):
+        option_text = re.sub(r"\s+", "", str(option))
+        if len(option_text) >= 2 and normalized.startswith(option_text):
+            return index
+    return None
 
 
 def _parse_back(
     back: str, options: list[str], question: str
 ) -> tuple[str, dict[str, Any], str, str]:
     """返回 (题型, answer_json, 解析, 原始答案文本)。"""
-    lines = [line for line in back.splitlines() if line.strip()]
+    lines = [line.strip() for line in back.splitlines() if line.strip()]
     answer_value = ""
     explanation_lines: list[str] = []
+    other_lines: list[str] = []
     for line in lines:
-        answer_match = _ANSWER_RE.match(line)
-        if answer_match and not answer_value:
-            answer_value = answer_match.group(1).strip()
-            continue
         explanation_match = _EXPLANATION_RE.match(line)
         if explanation_match:
             explanation_lines.append(explanation_match.group(1).strip())
             continue
         if line.startswith("来源："):
             continue
-        explanation_lines.append(line)
-    explanation = "\n".join(part for part in explanation_lines if part).strip()
+        answer_match = _ANSWER_RE.match(line)
+        if answer_match and not answer_value:
+            answer_value = answer_match.group(1).strip()
+            continue
+        other_lines.append(line)
+
+    answer_line_index = -1
+    if not answer_value and options:
+        for index, line in enumerate(other_lines):
+            if _answer_indexes(line, options) or _match_option_text(line, options) is not None:
+                answer_value = line
+                answer_line_index = index
+                break
+    if not answer_value and not options:
+        for index, line in enumerate(other_lines):
+            if _boolean_index(line) is not None:
+                answer_value = line
+                answer_line_index = index
+                break
+
+    explanation_parts = explanation_lines + [
+        line for index, line in enumerate(other_lines) if index != answer_line_index
+    ]
+    explanation = "\n".join(part for part in explanation_parts if part).strip()
 
     cloze_answers = [match.group(1).strip() for match in _CLOZE_RE.finditer(question)]
     if cloze_answers:
@@ -255,11 +425,25 @@ def _parse_back(
             " / ".join(cloze_answers),
         )
 
+    bool_index = _boolean_index(answer_value) if answer_value else None
+    if not options and bool_index is not None:
+        return "true_false", {"correct_index": bool_index}, explanation, answer_value
+
     if options:
         indexes = _answer_indexes(answer_value, options)
         if not indexes and answer_value:
-            # 部分牌组直接把答案文本写在背面，没有 A/B 前缀。
-            indexes = _answer_indexes(back, options)
+            matched = _match_option_text(answer_value, options)
+            if matched is not None:
+                indexes = [matched]
+        if not indexes and not answer_value:
+            for line in other_lines:
+                matched = _match_option_text(line, options)
+                if matched is not None:
+                    indexes = [matched]
+                    answer_value = line
+                    break
+        if not indexes and len(options) == 2 and bool_index is not None:
+            indexes = [bool_index]
         if not indexes and len(options) == 2:
             indexes = [0]
         if indexes:
@@ -276,10 +460,10 @@ def _parse_back(
                 return qtype, {"correct_indexes": indexes}, explanation, answer_value
             return qtype, {"correct_index": indexes[0]}, explanation, answer_value
 
-    if "____" in question or "＿＿" in question or "（ ）" in question or "()" in question:
+    if _BLANK_RE.search(question):
         accepted = [answer_value] if answer_value else []
-        if not accepted and lines:
-            accepted = [lines[0]]
+        if not accepted and other_lines:
+            accepted = [other_lines[0]]
         return (
             "fill_blank",
             {"accepted_answers": [item for item in accepted if item]},
@@ -295,6 +479,46 @@ def _parse_back(
         answer_value,
     )
 
+
+def reparse_stored_anki_card(
+    question_text: str, answer_json: dict[str, Any] | None, explanation: str
+) -> dict[str, Any] | None:
+    """尝试用最新解析规则修复已入库的短答题（选项未被旧版识别的情况）。"""
+    question_lines = [line.strip() for line in str(question_text or "").splitlines() if line.strip()]
+    if not question_lines:
+        return None
+    options, remaining = _extract_options(question_lines)
+    stem = "\n".join(remaining).strip() or str(question_text or "").strip()
+
+    reference = str((answer_json or {}).get("reference_answer") or "")
+    back_parts: list[str] = []
+    seen: set[str] = set()
+    for part in (reference, explanation or ""):
+        for line in str(part or "").splitlines():
+            cleaned = line.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                back_parts.append(cleaned)
+    back_text = "\n".join(back_parts)
+    if not options:
+        back_options, back_remaining = _extract_options(back_parts)
+        if back_options:
+            options = back_options
+            back_text = "\n".join(back_remaining)
+    if not options and _boolean_index(back_parts[0] if back_parts else "") is None:
+        return None
+    qtype, answer_data, new_explanation, _ = _parse_back(back_text, options, stem)
+    if qtype == "true_false" and not options:
+        options = ["正确", "错误"]
+    if qtype == "short_answer" and not options:
+        return None
+    return {
+        "question": stem,
+        "options": options,
+        "question_type": qtype,
+        "answer_json": answer_data,
+        "explanation": new_explanation,
+    }
 
 def _media_basename(src: str) -> str:
     raw = unquote(src.split("?", 1)[0].split("#", 1)[0]).replace("\\", "/")
@@ -365,19 +589,26 @@ def _read_collection(path: Path, media_names: dict[str, str]) -> ParsedDeck:
     skipped = 0
     try:
         try:
-            model_type_by_id: dict[str, int] = {}
+            model_meta_by_id: dict[str, tuple[int, list[str]]] = {}
             row = connection.execute("SELECT models FROM col LIMIT 1").fetchone()
             if row and row[0]:
                 try:
                     models = json.loads(row[0])
                     if isinstance(models, dict):
-                        model_type_by_id = {
-                            str(model_id): int(model.get("type") or 0)
-                            for model_id, model in models.items()
-                            if isinstance(model, dict)
-                        }
+                        for model_id, model in models.items():
+                            if not isinstance(model, dict):
+                                continue
+                            field_names = [
+                                str(field.get("name") or "")
+                                for field in (model.get("flds") or [])
+                                if isinstance(field, dict)
+                            ]
+                            model_meta_by_id[str(model_id)] = (
+                                int(model.get("type") or 0),
+                                field_names,
+                            )
                 except (ValueError, TypeError):
-                    model_type_by_id = {}
+                    model_meta_by_id = {}
             deck_names: dict[str, str] = {}
             row = connection.execute("SELECT decks FROM col LIMIT 1").fetchone()
             if row and row[0]:
@@ -402,13 +633,17 @@ def _read_collection(path: Path, media_names: dict[str, str]) -> ParsedDeck:
                 if len(cards) >= MAX_NOTES:
                     skipped += 1
                     continue
+                model_type, field_names = model_meta_by_id.get(
+                    str(mid), (0, [])
+                )
                 card = _parse_note(
                     str(nid),
                     str(flds or ""),
                     str(tags_raw or ""),
                     str(mid or ""),
                     deck_by_note.get(str(nid), ""),
-                    model_type_by_id.get(str(mid), 0),
+                    model_type,
+                    field_names,
                 )
                 if card is None:
                     skipped += 1
@@ -428,46 +663,80 @@ def _parse_note(
     model_id: str,
     deck_raw: str,
     model_type: int,
+    field_names: list[str] | None = None,
 ) -> ParsedCard | None:
     fields = flds.split("\x1f")
     if not fields or not fields[0].strip():
         return None
-    front_html = fields[0]
-    back_html = fields[1] if len(fields) > 1 else ""
-    if len(fields) > 2:
-        back_html = "\n".join([back_html, *fields[2:]])
-
-    front_text, front_media = _html_text(front_html)
-    back_text, back_media = _html_text(back_html)
+    parsed_fields = [_html_text(raw) for raw in fields]
+    front_text, front_media = parsed_fields[0]
     if not front_text.strip():
         return None
 
     tags = _clean_tags(tags_raw)
-    is_cloze = model_type == 1 or "{{c" in front_html
+    deck_name = normalize_deck_name(deck_raw)
+    is_cloze = model_type == 1 or "{{c" in fields[0]
     question_text = front_text
     if is_cloze:
         question_text = _CLOZE_RE.sub("____", front_text)
-    media = [src for src, _ in front_media + back_media if src]
-    for sound in _SOUND_RE.findall(front_html + back_html):
+
+    media = [
+        src for _, media_list in parsed_fields for src, _ in media_list if src
+    ]
+    for sound in _SOUND_RE.findall(flds):
         media.append(sound)
 
-    lines = [line.strip() for line in question_text.splitlines() if line.strip()]
-    options, question_line_count = ([], len(lines)) if is_cloze else _split_options(lines)
-    question = "\n".join(lines[:question_line_count]).strip() or question_text.strip()
+    option_fields = [] if is_cloze else _option_field_indexes(field_names)
+    option_field_indexes = {index for _, index in option_fields}
+    field_options: list[str] = []
+    for _, index in option_fields:
+        text = parsed_fields[index][0] if index < len(parsed_fields) else ""
+        value = " ".join(line.strip() for line in text.splitlines() if line.strip())
+        field_options.append(value)
+
+    back_parts = [
+        text
+        for index, (text, _) in enumerate(parsed_fields)
+        if index > 0 and index not in option_field_indexes and text.strip()
+    ]
+    back_text = "\n".join(back_parts)
+
+    front_lines = [line.strip() for line in question_text.splitlines() if line.strip()]
+    if is_cloze:
+        options: list[str] = []
+        question_lines = front_lines
+    else:
+        options, front_remaining = _extract_options(front_lines)
+        if not options and field_options:
+            options = field_options
+        if not options:
+            back_lines = [
+                line.strip() for line in back_text.splitlines() if line.strip()
+            ]
+            back_options, back_remaining = _extract_options(back_lines)
+            if back_options:
+                options = back_options
+                back_text = "\n".join(back_remaining)
+        question_lines = front_remaining
+    question = "\n".join(question_lines).strip() or question_text.strip()
     if not question:
         return None
 
-    question_type, answer_json, explanation, _ = _parse_back(back_text, options, front_text)
+    question_type, answer_json, explanation, _ = _parse_back(
+        back_text, options, front_text if is_cloze else question
+    )
+    if question_type == "true_false" and not options:
+        options = ["正确", "错误"]
     question_json: dict[str, Any] = {
         "question": question,
         "options": options,
         "explanation": explanation,
         "anki_tags": tags,
-        "deck": deck_raw,
+        "deck": deck_name,
         "anki_note_id": note_id,
     }
     return ParsedCard(
-        deck=deck_raw or "未分类",
+        deck=deck_name,
         question=question,
         options=options,
         question_type=question_type,
@@ -477,7 +746,6 @@ def _parse_note(
         tags=tags,
         media=media,
     )
-
 
 def _safe_filename(value: str, fallback: str) -> str:
     name = Path(value.replace("\\", "/")).name.strip()
@@ -572,6 +840,10 @@ def _fingerprint(kb_id: uuid.UUID, card: ParsedCard) -> str:
     return hashlib.sha1(f"anki:{kb_id}:{raw}".encode("utf-8")).hexdigest()
 
 
+def _question_key(text: str) -> str:
+    return re.sub(r"\s+", "", text or "").lower()
+
+
 async def import_anki_package(
     session: AsyncSession,
     kb_id: uuid.UUID,
@@ -590,21 +862,37 @@ async def import_anki_package(
     for card in parsed.cards:
         fingerprints.setdefault(_fingerprint(kb_id, card), card)
 
-    existing: set[str] = set()
-    keys = list(fingerprints)
-    for start in range(0, len(keys), 500):
-        rows = await session.execute(
-            select(StudyQuestion.fingerprint).where(
-                StudyQuestion.kb_id == kb_id,
-                StudyQuestion.fingerprint.in_(keys[start : start + 500]),
+    existing_rows = (
+        (
+            await session.execute(
+                select(StudyQuestion).where(
+                    StudyQuestion.kb_id == kb_id,
+                    StudyQuestion.question_json["deck"].astext.isnot(None),
+                    StudyQuestion.question_json["deck"].astext != "",
+                )
             )
         )
-        existing.update(row[0] for row in rows)
+        .scalars()
+        .all()
+    )
+    by_fingerprint = {row.fingerprint: row for row in existing_rows}
+    by_note_id: dict[str, StudyQuestion] = {}
+    by_deck_question: dict[tuple[str, str], StudyQuestion] = {}
+    for row in existing_rows:
+        qj = row.question_json or {}
+        note_id = str(qj.get("anki_note_id") or "")
+        if note_id:
+            by_note_id.setdefault(note_id, row)
+        deck = str(qj.get("deck") or "")
+        question_key = _question_key(str(qj.get("question") or ""))
+        if deck and question_key:
+            by_deck_question.setdefault((deck, question_key), row)
 
     imported = 0
+    updated = 0
     decks: list[str] = []
     for fingerprint, card in fingerprints.items():
-        if fingerprint in existing:
+        if fingerprint in by_fingerprint:
             continue
         question_json = dict(card.question_json)
         refs = [
@@ -614,8 +902,27 @@ async def import_anki_package(
         ]
         if refs:
             question_json["media"] = refs
-        session.add(
-            StudyQuestion(
+        note_id = str(card.question_json.get("anki_note_id") or "")
+        target = by_note_id.get(note_id) if note_id else None
+        if target is None:
+            target = by_deck_question.get((card.deck, _question_key(card.question)))
+        if target is not None:
+            # 重新导入同一牌组时原地更新题型与选项（保留已有个体 FSRS 进度）。
+            old_qj = dict(target.question_json or {})
+            if "anki_fsrs" in old_qj:
+                question_json["anki_fsrs"] = old_qj["anki_fsrs"]
+            old_fp = target.fingerprint
+            target.fingerprint = fingerprint
+            target.question_type = card.question_type
+            target.question_json = question_json
+            target.answer_json = card.answer_json
+            target.difficulty = card.difficulty
+            target.cache_status = "active"
+            by_fingerprint.pop(old_fp, None)
+            by_fingerprint[fingerprint] = target
+            updated += 1
+        else:
+            row = StudyQuestion(
                 kb_id=kb_id,
                 fingerprint=fingerprint,
                 question_type=card.question_type,
@@ -626,14 +933,16 @@ async def import_anki_package(
                 confidence_level="unverified",
                 cache_status="active",
             )
-        )
-        imported += 1
+            session.add(row)
+            by_fingerprint[fingerprint] = row
+            imported += 1
         if card.deck not in decks:
             decks.append(card.deck)
     await session.commit()
     return AnkiImportResult(
         imported=imported,
-        skipped=len(parsed.cards) - imported + parsed.skipped,
+        skipped=len(parsed.cards) - imported - updated + parsed.skipped,
         media_files=media_count,
         decks=decks,
+        updated=updated,
     )

@@ -61,7 +61,7 @@ from app.schemas.study import (
     QuestionOut,
     StudyPlanOut,
 )
-from app.services.anki_decks import pick_anki_question
+from app.services.anki_decks import pick_anki_question, schedule_anki_question
 from app.services.fsrs import (
     AGAIN,
     REVIEW_STATES,
@@ -1266,6 +1266,82 @@ def _raw_fallback_page(db: AsyncSession, kb: KnowledgeBase) -> WikiPage | None:
     )
 
 
+async def _pick_study_anki_question(
+    db: AsyncSession,
+    kb_id: uuid.UUID,
+    *,
+    page_title: str | None,
+    qtype: str,
+    question_type: str | None,
+    exclude_ids: set[uuid.UUID],
+    topic_locked: bool,
+) -> StudyQuestion | None:
+    """普通训练 / 复习中优先抽取匹配知识点的到期 Anki 卡片。
+
+    - 显式指定主观题时不抽 Anki 卡片；
+    - 优先匹配当前题型，再回退其他客观题型；
+    - 专题训练必须命中页面标题；普通训练先按页面标题匹配，再兜底全库；
+    - 只取到期 / 新卡，避免绕过 FSRS 提前复习。
+    """
+    objective_order = [
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "fill_blank",
+    ]
+    if question_type:
+        if question_type not in OBJECTIVE_TYPES:
+            return None
+        type_groups = [[question_type]]
+    elif qtype in OBJECTIVE_TYPES:
+        type_groups = [[qtype]]
+        others = [item for item in objective_order if item != qtype]
+        if others:
+            type_groups.append([qtype, *others])
+    else:
+        return None
+
+    keyword = (page_title or "").strip()
+    if topic_locked:
+        if not keyword:
+            return None
+        for types in type_groups:
+            picked = await pick_anki_question(
+                db,
+                kb_id,
+                exclude_ids=exclude_ids,
+                question_types=types,
+                keyword=keyword,
+                due_only=True,
+            )
+            if picked is not None:
+                return picked
+        return None
+    if keyword:
+        for types in type_groups:
+            picked = await pick_anki_question(
+                db,
+                kb_id,
+                exclude_ids=exclude_ids,
+                question_types=types,
+                keyword=keyword,
+                due_only=True,
+            )
+            if picked is not None:
+                return picked
+    for types in type_groups:
+        picked = await pick_anki_question(
+            db,
+            kb_id,
+            exclude_ids=exclude_ids,
+            question_types=types,
+            due_only=True,
+        )
+        if picked is not None:
+            return picked
+    return None
+
+
 async def generate_drill_question(
     kb_id: uuid.UUID,
     mode: str = "drill",
@@ -1307,6 +1383,17 @@ async def generate_drill_question(
             or 0
         )
         qtype = pick_question_type(template, attempts_count, question_type, allowed)
+        anki_q = await _pick_study_anki_question(
+            db,
+            kb_id,
+            page_title=page.title,
+            qtype=qtype,
+            question_type=question_type,
+            exclude_ids=set(),
+            topic_locked=bool(topic_slug),
+        )
+        if anki_q is not None:
+            return _question_out(anki_q)
         difficulty = await _difficulty_for_page(db, profile, page)
         q = await _generate_question(db, kb, profile, page, qtype, difficulty)
         await db.commit()
@@ -1374,16 +1461,16 @@ async def generate_drill_question_for_session(
         template = await _get_template_for_profile(db, profile)
         coverage = await mastery_coverage(db, kb_id, profile)
         allowed = allowed_question_types(profile, template, coverage)
-        answered = int(
-            (
-                await db.execute(
-                    select(func.count(StudyAttempt.id)).where(
-                        StudyAttempt.session_id == session_id
-                    )
+        answered_rows = (
+            await db.execute(
+                select(StudyAttempt.question_id).where(
+                    StudyAttempt.session_id == session_id,
+                    StudyAttempt.question_id.isnot(None),
                 )
-            ).scalar_one()
-            or 0
-        )
+            )
+        ).scalars().all()
+        answered_ids = {item for item in answered_rows if item is not None}
+        answered = len(answered_ids)
         qtype = pick_question_type(template, answered, question_type, allowed)
         page = await _pick_topic_page(
             db, kb_id, profile, mode=mode, topic_slug=session.topic_slug
@@ -1396,6 +1483,18 @@ async def generate_drill_question_for_session(
             page = _raw_fallback_page(db, kb)
             if page is None:
                 raise StudyEngineError("该知识库还没有可出题的 Wiki 页面或原始素材。")
+
+        anki_q = await _pick_study_anki_question(
+            db,
+            kb_id,
+            page_title=page.title,
+            qtype=qtype,
+            question_type=question_type,
+            exclude_ids=answered_ids,
+            topic_locked=bool(session.topic_slug),
+        )
+        if anki_q is not None:
+            return _question_out(anki_q)
 
         candidates = [page]
         # 专题训练整组锁定在当前知识点；普通训练允许第二候选页兜底
@@ -1943,11 +2042,12 @@ async def grade_and_record(
             mode=session.mode or "drill",
         )
         is_anki_session = (session.mode or "") == "anki"
-        if is_anki_session:
-            # Anki 牌组练习独立于知识点掌握度 / FSRS 复习队列：导入卡片大多
-            # 没有 Wiki 知识点，不应污染「未分类」掌握度与今日复习。
+        is_anki_question = bool((q.question_json or {}).get("deck"))
+        if is_anki_session or is_anki_question:
+            # Anki 卡片使用独立的 FSRS 记忆调度，不写入 Wiki 知识点掌握度与
+            # 知识点复习队列；普通训练抽到 Anki 卡片时同样走卡片级调度。
             score: float = 0.0
-            due_at = None
+            due_at = schedule_anki_question(q, grade["ratio"], grade["correct"])
         else:
             score, due_at = await apply_outcome(
                 db, q.kb_id, q, grade["ratio"], grade["correct"]
@@ -1979,10 +2079,12 @@ async def grade_and_record(
             user_answer=text,
             question_type=qtype,
             dimensions=dims,
-            mastery={} if is_anki_session else {q.topic_slug or "general": score},
+            mastery={}
+            if (is_anki_session or is_anki_question)
+            else {q.topic_slug or "general": score},
             review_due_at=due_at,
             variant_available=(
-                not is_anki_session
+                not (is_anki_session or is_anki_question)
                 and qtype in OBJECTIVE_TYPES
                 and bool(q.wiki_page_id or q.topic_slug)
             ),

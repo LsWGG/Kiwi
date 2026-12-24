@@ -11,6 +11,7 @@ import {
 } from '@/stores/study'
 import KiwiIcon from '@/components/ui/KiwiIcon.vue'
 import KiwiEmpty from '@/components/ui/KiwiEmpty.vue'
+import KiwiConfirm from '@/components/ui/KiwiConfirm.vue'
 import { toast } from '@/components/ui/toast'
 
 const emit = defineEmits<{ (e: 'practice', deck: string): void }>()
@@ -28,6 +29,9 @@ const cardsLoading = ref(false)
 const renamingDeck = ref<string | null>(null)
 const renameValue = ref('')
 const savingRename = ref(false)
+const removingDeck = ref<AnkiDeck | null>(null)
+const removingCard = ref<AnkiCard | null>(null)
+const removingBusy = ref(false)
 
 const totalCards = computed(() =>
   study.ankiDecks.reduce((sum, deck) => sum + deck.count, 0),
@@ -53,9 +57,13 @@ async function onAnkiFile(event: Event) {
   importing.value = true
   try {
     const result = await study.importAnki(file)
-    if (result.imported) {
+    const updated = result.updated || 0
+    if (result.imported || updated) {
+      const parts = []
+      if (result.imported) parts.push(`新增 ${result.imported} 张`)
+      if (updated) parts.push(`更新 ${updated} 张`)
       toast.success(
-        `已导入 ${result.imported} 张卡片${result.skipped ? `，跳过 ${result.skipped} 张重复卡片` : ''}`,
+        `已${parts.join('，')}${result.skipped ? `，跳过 ${result.skipped} 张重复卡片` : ''}`,
       )
     } else {
       toast.info(`没有新卡片，${result.skipped} 张已在题库中`)
@@ -117,10 +125,28 @@ async function saveRename(deck: AnkiDeck) {
   }
 }
 
-async function removeDeck(deck: AnkiDeck) {
-  if (!window.confirm(`确定删除牌组「${deck.name}」的 ${deck.count} 张卡片？删除后不可恢复。`)) {
-    return
-  }
+function removeDeck(deck: AnkiDeck) {
+  if (removingBusy.value) return
+  removingDeck.value = deck
+}
+
+function removeCard(card: AnkiCard) {
+  if (removingBusy.value) return
+  removingCard.value = card
+}
+
+function closeRemoveDeck(open: boolean) {
+  if (!open && !removingBusy.value) removingDeck.value = null
+}
+
+function closeRemoveCard(open: boolean) {
+  if (!open && !removingBusy.value) removingCard.value = null
+}
+
+async function confirmRemoveDeck() {
+  const deck = removingDeck.value
+  if (!deck || removingBusy.value) return
+  removingBusy.value = true
   try {
     const result = await study.deleteAnkiDeck(deck.name)
     if (expandedDeck.value === deck.name) {
@@ -128,19 +154,27 @@ async function removeDeck(deck: AnkiDeck) {
       cards.value = []
     }
     toast.success(`已删除牌组「${deck.name}」及 ${result.deleted} 张卡片`)
+    removingDeck.value = null
   } catch (e: any) {
     toast.error(e.message || '删除牌组失败')
+  } finally {
+    removingBusy.value = false
   }
 }
 
-async function removeCard(card: AnkiCard) {
-  if (!window.confirm('确定删除这张卡片？删除后不可恢复。')) return
+async function confirmRemoveCard() {
+  const card = removingCard.value
+  if (!card || removingBusy.value) return
+  removingBusy.value = true
   try {
     await study.deleteAnkiCard(card.id)
     cards.value = cards.value.filter((item) => item.id !== card.id)
     toast.success('卡片已删除')
+    removingCard.value = null
   } catch (e: any) {
     toast.error(e.message || '删除卡片失败')
+  } finally {
+    removingBusy.value = false
   }
 }
 
@@ -268,6 +302,12 @@ onMounted(() => {
                 <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-500">
                   {{ deck.count }} 张
                 </span>
+                <span
+                  v-if="deck.due_count > 0"
+                  class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700"
+                >
+                  待复习 {{ deck.due_count }}
+                </span>
               </template>
             </div>
             <div class="mt-1.5 flex flex-wrap gap-1.5">
@@ -345,6 +385,18 @@ onMounted(() => {
                     <p class="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-700">
                       {{ card.question }}
                     </p>
+                    <div v-if="card.options.length" class="mt-1 space-y-0.5">
+                      <p
+                        v-for="(option, index) in card.options"
+                        :key="index"
+                        class="flex gap-1.5 text-[11.5px] leading-relaxed text-slate-600"
+                      >
+                        <span class="shrink-0 font-medium text-slate-400">
+                          {{ String.fromCharCode(65 + index) }}.
+                        </span>
+                        <span class="min-w-0 whitespace-pre-wrap">{{ option }}</span>
+                      </p>
+                    </div>
                     <p
                       v-if="card.answer"
                       class="mt-1 whitespace-pre-wrap text-[11.5px] leading-relaxed text-slate-500"
@@ -387,5 +439,28 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <KiwiConfirm
+      :model-value="!!removingDeck"
+      title="删除 Anki 牌组"
+      :message="
+        removingDeck
+          ? `确定删除牌组「${removingDeck.name}」的 ${removingDeck.count} 张卡片？删除后不可恢复。`
+          : ''
+      "
+      confirm-text="删除牌组"
+      danger
+      @update:model-value="closeRemoveDeck"
+      @confirm="confirmRemoveDeck"
+    />
+    <KiwiConfirm
+      :model-value="!!removingCard"
+      title="删除卡片"
+      message="确定删除这张卡片？删除后不可恢复。"
+      confirm-text="删除卡片"
+      danger
+      @update:model-value="closeRemoveCard"
+      @confirm="confirmRemoveCard"
+    />
   </div>
 </template>

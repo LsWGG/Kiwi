@@ -660,7 +660,7 @@ onMounted(() => {
         >
           <KiwiIcon name="loader" :size="30" spin class="text-kiwi-500 mx-auto mb-4" />
           <p class="text-sm text-slate-400">正在准备题目…</p>
-          <p class="text-[11px] text-slate-300 mt-1">主观题生成可能需要十几秒</p>
+          <p class="text-[11px] text-slate-300 mt-1">有到期 Anki 卡片时优先抽题；生成新题或主观题可能需要十几秒</p>
         </div>
 
         <!-- 未开始 -->
@@ -756,8 +756,8 @@ onMounted(() => {
               <p class="text-[10px] text-slate-400 leading-relaxed">简答、案例、论文按评分维度给分并附改进建议</p>
             </div>
             <div class="rounded-xl border border-slate-200/60 bg-white/50 px-3.5 py-3">
-              <p class="text-[11px] font-medium text-slate-600 mb-0.5">SM-2 复习</p>
-              <p class="text-[10px] text-slate-400 leading-relaxed">按掌握度安排下次复习，到期自动进入今日队列</p>
+              <p class="text-[11px] font-medium text-slate-600 mb-0.5">FSRS-5 复习</p>
+              <p class="text-[10px] text-slate-400 leading-relaxed">按遗忘曲线安排下次复习；到期 Anki 卡片也会优先抽取</p>
             </div>
           </div>
         </div>

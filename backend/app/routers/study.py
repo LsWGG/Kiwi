@@ -88,6 +88,7 @@ from app.services.anki_decks import (
     list_anki_cards,
     list_anki_decks,
     rename_anki_deck,
+    repair_stored_anki_cards,
 )
 from app.services.anki_export import (
     QUESTION_TYPE_LABELS,
@@ -328,7 +329,7 @@ async def start_session(
         return SessionStartOut(
             session_id=sess.id,
             mode="anki",
-            size=min(10, total),
+            size=total,
             question=question,
             deck=name,
         )
@@ -368,6 +369,8 @@ async def active_session(
     sess = await StudySessionRepo(session).get_latest_active(kb_id)
     if sess is None:
         return None
+    if (sess.mode or "") == "anki":
+        await repair_stored_anki_cards(session, kb_id)
     correct, total = await StudyAttemptRepo(session).counts_for_session(sess.id)
     pending = None
     if sess.last_question_id is not None:
@@ -394,7 +397,7 @@ async def active_session(
     if is_anki and deck:
         cards = await count_anki_cards(session, kb_id, deck)
         if cards > 0:
-            size = min(10, cards)
+            size = cards
     return ActiveSessionOut(
         session_id=sess.id,
         mode=sess.mode or "drill",
@@ -878,6 +881,7 @@ async def import_anki(
         skipped=result.skipped,
         media_files=result.media_files,
         decks=result.decks,
+        updated=result.updated,
     )
 
 

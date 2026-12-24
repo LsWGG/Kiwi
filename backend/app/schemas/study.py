@@ -141,12 +141,14 @@ class AnkiImportOut(BaseModel):
     skipped: int
     media_files: int
     decks: list[str] = Field(default_factory=list)
+    updated: int = 0
 
 
 class AnkiDeckOut(BaseModel):
     name: str
     count: int
     types: dict[str, int] = Field(default_factory=dict)
+    due_count: int = 0
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

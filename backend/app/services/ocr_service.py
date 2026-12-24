@@ -32,7 +32,8 @@ OCR_PROMPT = "Convert the document to markdown."
 # 需要同时提取图块位置时使用 grounding 模式；DeepSeek-OCR 会在正文中
 # 输出 `<|ref|>image<|/ref|><|det|>[[x1,y1,x2,y2]]<|/det|>` 标记。
 OCR_GROUNDING_PROMPT = "<|grounding|>Convert the document to markdown."
-OCR_MAX_TOKENS = 8192
+OCR_MAX_TOKENS = 4096
+OCR_MIN_MAX_TOKENS = 512
 
 _GROUNDING_REF_RE = re.compile(r"<\|ref\|>.*?<\|/ref\|>", re.S)
 _GROUNDING_DET_RE = re.compile(r"<\|det\|>.*?<\|/det\|>", re.S)
@@ -356,6 +357,37 @@ def _mime_for(path: Path | None = None, mime: str | None = None) -> str:
     return "image/png"
 
 
+def _reduced_max_tokens(detail: str, current: int) -> int | None:
+    """接口返回 max_tokens 超过上下文长度时，计算下一次重试的更低上限。"""
+    lowered = (detail or "").lower()
+    if "max_tokens" not in lowered and "max_seq_len" not in lowered:
+        return None
+    if "exceed" not in lowered and "too large" not in lowered and "max_seq_len" not in lowered:
+        return None
+    next_value = current // 2
+    match = re.search(r"max_seq_len\D{0,12}(\d+)", lowered)
+    if match:
+        try:
+            limit = int(match.group(1))
+        except ValueError:
+            limit = 0
+        if limit > 0:
+            next_value = min(next_value, max(limit - 1024, limit // 2) if limit > 2048 else limit // 2)
+    if next_value < OCR_MIN_MAX_TOKENS or next_value >= current:
+        return None
+    return next_value
+
+
+def _send_ocr_request(
+    endpoint: str,
+    payload: dict,
+    headers: dict[str, str],
+    timeout: float,
+) -> httpx.Response:
+    with httpx.Client(timeout=httpx.Timeout(max(5.0, timeout))) as client:
+        return client.post(endpoint, json=payload, headers=headers)
+
+
 def _post_ocr(
     image: bytes,
     cfg: OcrConfig,
@@ -366,34 +398,54 @@ def _post_ocr(
     mime: str | None = None,
 ) -> OcrImageResult:
     data_url = f"data:{_mime_for(mime=mime)};base64,{base64.b64encode(image).decode('ascii')}"
-    payload = {
-        "model": cfg.api_model.strip(),
-        "temperature": 0,
-        "max_tokens": OCR_MAX_TOKENS,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                    {"type": "text", "text": prompt},
-                ],
-            }
-        ],
-    }
+    max_tokens = OCR_MAX_TOKENS
     headers = {"Content-Type": "application/json"}
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
-    try:
-        with httpx.Client(timeout=httpx.Timeout(max(5.0, cfg.timeout))) as client:
-            response = client.post(_endpoint(cfg.api_base), json=payload, headers=headers)
-    except httpx.HTTPError as exc:
-        raise OcrError(f"OCR 接口请求失败：{exc}") from exc
-    if response.status_code >= 400:
+    response: httpx.Response | None = None
+    for attempt in range(3):
+        payload = {
+            "model": cfg.api_model.strip(),
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                        {"type": "text", "text": prompt},
+                    ],
+                }
+            ],
+        }
+        try:
+            response = _send_ocr_request(
+                _endpoint(cfg.api_base), payload, headers, cfg.timeout
+            )
+        except httpx.HTTPError as exc:
+            raise OcrError(f"OCR 接口请求失败：{exc}") from exc
+        if response.status_code < 400:
+            break
         detail = response.text[:300]
+        reduced = (
+            _reduced_max_tokens(detail, max_tokens)
+            if response.status_code == 400 and attempt < 2
+            else None
+        )
+        if reduced is not None:
+            logger.info(
+                "OCR max_tokens=%s 超过模型上下文限制，自动降为 %s 重试",
+                max_tokens,
+                reduced,
+            )
+            max_tokens = reduced
+            continue
         raise OcrError(
             f"OCR 接口返回 {response.status_code}：{detail}",
             status_code=response.status_code,
         )
+    if response is None:  # pragma: no cover - 循环至少执行一次
+        raise OcrError("OCR 接口请求失败")
     try:
         data = response.json()
         choice = data["choices"][0]

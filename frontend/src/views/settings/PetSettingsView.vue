@@ -540,7 +540,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page-wrap-slim px-3 py-4 sm:px-8 sm:py-8">
+  <div class="page-wrap-slim px-4 py-6 sm:px-8 sm:py-8">
     <div class="mb-5 flex flex-wrap items-end justify-between gap-3 animate-fade-up">
       <div class="flex items-center gap-3">
         <span class="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-kiwi-400 to-kiwi-600 text-white shadow-glow">
@@ -553,33 +553,39 @@ onBeforeUnmount(() => {
           </p>
         </div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2">
         <button
           type="button"
-          class="kiwi-btn-ghost !px-3 !py-1.5 !text-[11.5px]"
+          class="kiwi-btn-ghost justify-center whitespace-nowrap !px-1 sm:!px-3.5"
           :disabled="devKitBusy"
           title="下载开发规范、skill 与示例宠物"
           @click="downloadDevKit"
         >
-          <KiwiIcon :name="devKitBusy ? 'loader' : 'download'" :size="13" :spin="devKitBusy" />
+          <span class="hidden sm:inline-flex">
+            <KiwiIcon :name="devKitBusy ? 'loader' : 'download'" :size="14" :spin="devKitBusy" />
+          </span>
           开发套件
         </button>
         <button
           type="button"
-          class="kiwi-btn-secondary !px-3 !py-1.5 !text-[11.5px]"
+          class="kiwi-btn-ghost justify-center whitespace-nowrap !px-1 sm:!px-3.5"
           :disabled="importing || libraryBusy"
           @click="pickImportFile"
         >
-          <KiwiIcon :name="importing ? 'loader' : 'fileImport'" :size="13" :spin="importing" />
-          {{ importing ? '导入中…' : '导入宠物' }}
+          <span class="hidden sm:inline-flex">
+            <KiwiIcon :name="importing ? 'loader' : 'fileImport'" :size="14" :spin="importing" />
+          </span>
+          {{ importing ? '解析中…' : '导入宠物' }}
         </button>
         <button
           type="button"
-          class="kiwi-btn-primary !px-3 !py-1.5 !text-[11.5px]"
+          class="kiwi-btn-ghost justify-center whitespace-nowrap !px-1 sm:!px-3.5"
           :disabled="libraryBusy"
           @click="createNewPet"
         >
-          <KiwiIcon name="plus" :size="13" />
+          <span class="hidden sm:inline-flex">
+            <KiwiIcon name="plus" :size="14" />
+          </span>
           新建宠物
         </button>
       </div>

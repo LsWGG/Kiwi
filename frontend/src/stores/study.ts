@@ -202,6 +202,7 @@ export interface AnkiDeck {
   name: string
   count: number
   types: Record<string, number>
+  due_count: number
   created_at?: string | null
   updated_at?: string | null
 }
@@ -948,6 +949,7 @@ export const useStudyStore = defineStore('study', () => {
     form.append('file', file)
     const result = await upload<{
       imported: number
+      updated?: number
       skipped: number
       media_files: number
       decks: string[]

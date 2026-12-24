@@ -488,9 +488,11 @@ function goSettings() {
 
 async function disablePet() {
   menuOpen.value = false
+  // setActive(null) 后 activePet 会变为空，先记住当前应用宠物的名称。
+  const restName = displayName.value
   try {
     await pet.setActive(null)
-    toast.success(`${displayName.value} 去休息了`)
+    toast.success(`${restName} 去休息了`)
   } catch (e: any) {
     toast.error(e?.message || '关闭桌面宠物失败')
   }

@@ -75,7 +75,7 @@ def test_parse_apkg_detects_types_tags_and_media():
     assert single.question_type == "single_choice"
     assert single.options == ["扩容", "回源", "忽略"]
     assert single.answer_json == {"correct_index": 1}
-    assert single.deck == "Kiwi::测试::缓存"
+    assert single.deck == "Kiwi / 测试 / 缓存"
     assert single.difficulty == "medium"
     assert "先回源保证正确性。" in single.question_json["explanation"]
     assert single.media == ["diagram.png"]
@@ -98,7 +98,7 @@ async def test_import_endpoint_dedupes_and_serves_media(client, kb):
         assert data["imported"] == 2
         assert data["skipped"] == 0
         assert data["media_files"] == 1
-        assert "Kiwi::测试::缓存" in data["decks"]
+        assert "Kiwi / 测试 / 缓存" in data["decks"]
 
         async with async_session_factory() as session:
             questions = (
@@ -150,3 +150,96 @@ async def test_import_rejects_invalid_archive(client, kb):
     )
     assert resp.status_code == 400
     assert "牌组" in resp.json()["detail"]
+
+
+def _parse(front: str, back: str, field_names=None):
+    from app.services.anki_import import _parse_note
+
+    return _parse_note(
+        "note-1",
+        f"{front}\x1f{back}",
+        "",
+        "model-1",
+        "测试牌组",
+        0,
+        field_names or ["Front", "Back"],
+    )
+
+
+def test_parse_choice_options_without_separator():
+    card = _parse(
+        "根据页面内容，本页所说明的质量管理三大子过程是哪一组？"
+        "<br>A规划质量管理、管理质量、控制质量"
+        "<br>B规划质量、实施质量保证、控制质量"
+        "<br>C质量规划、质量保证、质量控制"
+        "<br>D数据采集、数据清洗、质量审计",
+        "答案：A<br>解析：PMBOK 第六版把质量管理分为规划质量管理、管理质量、控制质量。",
+    )
+    assert card is not None
+    assert card.question_type == "single_choice"
+    assert card.question.startswith("根据页面内容")
+    assert card.options == [
+        "规划质量管理、管理质量、控制质量",
+        "规划质量、实施质量保证、控制质量",
+        "质量规划、质量保证、质量控制",
+        "数据采集、数据清洗、质量审计",
+    ]
+    assert card.answer_json == {"correct_index": 0}
+    assert "PMBOK" in card.question_json["explanation"]
+
+
+def test_parse_options_from_back_and_multiple_answer_letters():
+    card = _parse(
+        "以下哪些属于缓存策略？",
+        "A. TTL<br>B. LRU<br>C. TCP<br>答案：AB<br>解析：TTL 与 LRU 都可控制缓存。",
+    )
+    assert card is not None
+    assert card.question_type == "multiple_choice"
+    assert card.options == ["TTL", "LRU", "TCP"]
+    assert card.answer_json == {"correct_indexes": [0, 1]}
+
+
+def test_parse_separate_option_fields():
+    from app.services.anki_import import _parse_note
+
+    flds = "\x1f".join(["缓存命中率低时应该？", "扩容", "回源", "忽略", "B"])
+    card = _parse_note(
+        "note-2",
+        flds,
+        "",
+        "model-2",
+        "测试牌组",
+        0,
+        ["Question", "Option A", "Option B", "Option C", "Answer"],
+    )
+    assert card is not None
+    assert card.question == "缓存命中率低时应该？"
+    assert card.options == ["扩容", "回源", "忽略"]
+    assert card.question_type == "single_choice"
+    assert card.answer_json == {"correct_index": 1}
+
+
+def test_parse_true_false_without_explicit_options():
+    card = _parse("缓存一定提升数据一致性。", "答案：错误<br>解析：缓存可能带来不一致。")
+    assert card is not None
+    assert card.question_type == "true_false"
+    assert card.options == ["正确", "错误"]
+    assert card.answer_json == {"correct_index": 1}
+
+
+def test_reparse_stored_short_answer_card_recovers_options():
+    from app.services.anki_import import reparse_stored_anki_card
+
+    fixed = reparse_stored_anki_card(
+        "根据页面内容，本页所说明的质量管理三大子过程是哪一组？\n"
+        "A规划质量管理、管理质量、控制质量\n"
+        "B规划质量、实施质量保证、控制质量\n"
+        "C质量规划、质量保证、质量控制\n"
+        "D数据采集、数据清洗、质量审计",
+        {"reference_answer": "A"},
+        "",
+    )
+    assert fixed is not None
+    assert fixed["question_type"] == "single_choice"
+    assert fixed["options"][0] == "规划质量管理、管理质量、控制质量"
+    assert fixed["answer_json"] == {"correct_index": 0}
