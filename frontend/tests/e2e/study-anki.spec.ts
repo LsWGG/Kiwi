@@ -249,7 +249,7 @@ test('学习模式 Anki 牌组可查看卡片、重命名并按牌组练习', as
   // 查看卡片
   const deckCard = page.locator('.kiwi-card').first()
   await deckCard.getByRole('button', { name: '卡片' }).click()
-  await expect(deckCard.getByText('B. 2')).toBeVisible()
+  await expect(deckCard.getByText('答案：B. 2')).toBeVisible()
 
   // 重命名牌组
   await deckCard.getByTitle('重命名牌组').click()
