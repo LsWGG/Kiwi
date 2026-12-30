@@ -72,6 +72,8 @@ from app.schemas.study import (
     QuestionOut,
     ReviewDueOut,
     ReviewItemOut,
+    SessionHistoryItemOut,
+    SessionSlotOut,
     SessionStartOut,
     StudyPlanOut,
     StudyProfileIn,
@@ -107,14 +109,17 @@ from app.services.study_engine import (
     adjust_study_plan,
     build_weak_topic_drill,
     finish_session,
-    generate_anki_question,
     generate_drill_question,
-    generate_drill_question_for_session,
     generate_variant,
     get_learn_graph,
     get_mastery,
+    get_or_create_session_question,
+    get_session_history,
+    get_session_slots,
     get_study_plan,
     grade_and_record,
+    initialize_anki_session_queue,
+    initialize_session_queue,
     list_exam_templates,
     list_mistakes,
     sync_learning_topics,
@@ -318,14 +323,16 @@ async def start_session(
         total = await count_anki_cards(session, kb_id, name)
         if total <= 0:
             raise HTTPException(404, "牌组不存在或已无卡片")
-        try:
-            question = await generate_anki_question(kb_id, name)
-        except StudyEngineError as e:
-            raise HTTPException(400, str(e)) from e
         sess = await StudySessionRepo(session).create(
-            kb_id, "anki", topic_slug=name, last_question_id=question.id
+            kb_id, "anki", topic_slug=name
         )
         await session.commit()
+        try:
+            question = await initialize_anki_session_queue(sess.id, kb_id, name)
+        except StudyEngineError as e:
+            await session.delete(sess)
+            await session.commit()
+            raise HTTPException(400, str(e)) from e
         return SessionStartOut(
             session_id=sess.id,
             mode="anki",
@@ -341,6 +348,9 @@ async def start_session(
         kb_id, mode, topic_slug=topic_slug, last_question_id=question.id
     )
     await session.commit()
+    await initialize_session_queue(
+        sess.id, mode=mode, size=10, first_question_id=question.id
+    )
     return SessionStartOut(session_id=sess.id, mode=mode, question=question)
 
 
@@ -358,7 +368,27 @@ async def start_weak_session(
         kb_id, "drill", last_question_id=question.id
     )
     await session.commit()
+    await initialize_session_queue(
+        sess.id, mode="drill", size=10, first_question_id=question.id
+    )
     return SessionStartOut(session_id=sess.id, mode="drill", question=question)
+
+
+@router.get("/sessions/{session_id}/history", response_model=list[SessionHistoryItemOut])
+async def session_history(
+    session_id: uuid.UUID,
+    kb_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    """答题卡回看：返回会话内已作答题目与判分结果。"""
+    try:
+        items = await get_session_history(session_id, kb_id)
+    except StudyEngineError as e:
+        raise HTTPException(404, str(e)) from e
+    return [
+        SessionHistoryItemOut(index=index, question=question, result=result)
+        for index, (question, result) in enumerate(items, start=1)
+    ]
 
 
 @router.get("/sessions/active", response_model=ActiveSessionOut | None)
@@ -409,43 +439,33 @@ async def active_session(
     )
 
 
+@router.get("/sessions/{session_id}/slots", response_model=list[SessionSlotOut])
+async def session_slots(
+    session_id: uuid.UUID,
+    kb_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    """答题卡题位：返回全部题位的题目 ID 与题型（未生成题位为空）。"""
+    try:
+        return await get_session_slots(session_id, kb_id)
+    except StudyEngineError as e:
+        raise HTTPException(404, str(e)) from e
+
+
 @router.post("/sessions/{session_id}/questions", response_model=QuestionOut)
 async def next_question(
     session_id: uuid.UUID,
     question_type: str | None = Query(default=None),
+    position: int | None = Query(default=None, ge=1),
     session: AsyncSession = Depends(get_session),
 ):
-    attempts = (
-        await session.execute(
-            select(StudyAttempt.question_id).where(StudyAttempt.session_id == session_id)
-        )
-    ).scalars().all()
-    used: list[str] = []
-    used_stems: list[str] = []
-    if attempts:
-        rows = (
-            await session.execute(
-                select(StudyQuestion.fingerprint, StudyQuestion.question_json).where(
-                    StudyQuestion.id.in_(attempts)
-                )
-            )
-        ).all()
-        used = [fp for fp, _ in rows]
-        used_stems = [
-            (qj or {}).get("question", "") for _, qj in rows if (qj or {}).get("question")
-        ]
+    """按顺序取下一题，或按答题卡题号定位（必要时按顺序补齐题位）。"""
     try:
-        question = await generate_drill_question_for_session(
-            session_id, used, used_stems, question_type
+        return await get_or_create_session_question(
+            session_id, position=position, question_type=question_type
         )
     except StudyEngineError as e:
         raise HTTPException(400, str(e)) from e
-    sess = await session.get(StudySession, session_id)
-    if sess is not None:
-        sess.last_question_id = question.id
-        await session.commit()
-    return question
-
 
 @router.post("/sessions/{session_id}/answer", response_model=AnswerOut)
 async def answer(

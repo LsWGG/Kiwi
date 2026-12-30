@@ -261,6 +261,14 @@ class SessionStartOut(BaseModel):
     deck: str | None = None
 
 
+class SessionHistoryItemOut(BaseModel):
+    """答题卡回看：会话内已作答的题目与判分结果。"""
+
+    index: int
+    question: QuestionOut
+    result: AnswerOut
+
+
 class ActiveSessionOut(BaseModel):
     session_id: uuid.UUID
     mode: str = "drill"
@@ -270,6 +278,14 @@ class ActiveSessionOut(BaseModel):
     # 离开时未作答的题目；存在时前端直接恢复，不重新生成
     question: QuestionOut | None = None
     deck: str | None = None
+
+
+class SessionSlotOut(BaseModel):
+    """答题卡题位：已生成（含 Anki 牌组）的题目 ID 与题型。"""
+
+    index: int
+    question_id: uuid.UUID | None = None
+    question_type: str | None = None
 
 
 class FinishOut(BaseModel):

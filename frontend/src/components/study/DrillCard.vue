@@ -25,6 +25,8 @@ const props = defineProps<{
   result: AnswerResult | null
   submitting?: boolean
   isLast?: boolean
+  /** 回看已作答题目：隐藏作答后的操作按钮（下一题 / 反馈 / 变式）。 */
+  review?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -557,7 +559,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 操作区 -->
-      <div class="flex flex-wrap items-center gap-2">
+      <div v-if="!review" class="flex flex-wrap items-center gap-2">
         <button
           v-if="!isAnki && sources.length === 0 && result!.confidence_level !== 'verified'"
           class="kiwi-btn-ghost !text-xs !py-1.5"

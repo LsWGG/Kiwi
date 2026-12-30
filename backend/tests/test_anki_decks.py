@@ -147,6 +147,16 @@ async def test_anki_deck_practice_and_management(client, kb):
         assert active_data["size"] == 2
         assert active_data["answered_count"] == index + 1
 
+    history = await client.get(
+        f"/api/study/sessions/{session_id}/history",
+        params={"kb_id": kb["id"]},
+    )
+    assert history.status_code == 200, history.text
+    history_items = history.json()
+    assert [item["index"] for item in history_items] == [1, 2]
+    assert [item["question"]["id"] for item in history_items] == answered_ids
+    assert all(item["result"]["correct"] is True for item in history_items)
+
     exhausted = await client.post(
         f"/api/study/sessions/{session_id}/questions",
         params={"kb_id": kb["id"]},
@@ -542,3 +552,31 @@ async def test_anki_session_covers_entire_deck(client, kb):
     )
     assert active.status_code == 200
     assert active.json()["size"] == 12
+
+    started_data = started.json()
+    session_id = started_data["session_id"]
+    slots = (
+        await client.get(
+            f"/api/study/sessions/{session_id}/slots",
+            params={"kb_id": kb["id"]},
+        )
+    )
+    assert slots.status_code == 200, slots.text
+    slot_rows = slots.json()
+    assert len(slot_rows) == 12
+    assert all(row["question_id"] for row in slot_rows)
+    assert slot_rows[0]["question_id"] == started_data["question"]["id"]
+
+    # 未答 / 任意题位均可点击定位（Anki 牌组会话已物化全部卡片）。
+    jumped = await client.post(
+        f"/api/study/sessions/{session_id}/questions",
+        params={"kb_id": kb["id"], "position": 9},
+    )
+    assert jumped.status_code == 200, jumped.text
+    assert jumped.json()["id"] == slot_rows[8]["question_id"]
+    backward = await client.post(
+        f"/api/study/sessions/{session_id}/questions",
+        params={"kb_id": kb["id"], "position": 1},
+    )
+    assert backward.status_code == 200, backward.text
+    assert backward.json()["id"] == slot_rows[0]["question_id"]

@@ -435,6 +435,40 @@ async def delete_anki_card(
     return deck
 
 
+async def list_anki_queue_question_ids(
+    db: AsyncSession,
+    kb_id: uuid.UUID,
+    deck: str,
+) -> list[uuid.UUID]:
+    """按 FSRS 到期顺序返回整个牌组的卡片 ID，用于会话队列物化。"""
+    deck_name = (deck or "").strip()
+    if not deck_name:
+        return []
+    now_ts = _now_utc().timestamp()
+    due_ts = _due_ts_expr()
+    priority = case(
+        (due_ts.is_(None), 1),
+        (due_ts <= now_ts, 0),
+        else_=2,
+    )
+    rows = (
+        await db.execute(
+            select(StudyQuestion.id)
+            .where(
+                *_imported_conditions(kb_id),
+                _deck_expr() == deck_name,
+                StudyQuestion.cache_status == "active",
+            )
+            .order_by(
+                priority.asc(),
+                due_ts.asc().nulls_last(),
+                func.random(),
+            )
+        )
+    ).scalars().all()
+    return list(rows)
+
+
 async def pick_anki_question(
     db: AsyncSession,
     kb_id: uuid.UUID,

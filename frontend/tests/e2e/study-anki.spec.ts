@@ -57,6 +57,8 @@ test('学习模式 Anki 牌组可查看卡片、重命名并按牌组练习', as
     },
   ]
   let answered = 0
+  let currentPos = 1
+  const generatedSlots = new Set<number>([1])
 
   await page.route('**/api/kbs', async (route) => {
     await route.fulfill({
@@ -181,13 +183,50 @@ test('学习模式 Anki 牌组可查看卡片、重命名并按牌组练习', as
       })
       return
     }
-    if (url.pathname.endsWith('/questions')) {
+    if (url.pathname.endsWith('/slots')) {
       await route.fulfill({
-        json: question(
-          '22222222-2222-4222-8222-222222222222',
-          'fill_blank',
-          'HTTP 状态码 ____ 表示资源不存在。',
-        ),
+        json: [1, 2].map((index) => ({
+          index,
+          question_id: generatedSlots.has(index)
+            ? index === 1
+              ? '11111111-1111-4111-8111-111111111111'
+              : '22222222-2222-4222-8222-222222222222'
+            : null,
+          question_type: generatedSlots.has(index)
+            ? index === 1
+              ? 'single_choice'
+              : 'fill_blank'
+            : null,
+        })),
+      })
+      return
+    }
+    if (url.pathname.endsWith('/questions')) {
+      const position = Number(url.searchParams.get('position') || '')
+      const nextPos = position > 0 ? position : currentPos + 1
+      if (nextPos > 2) {
+        await route.fulfill({
+          status: 400,
+          json: { detail: '该会话的题目已全部练完，可以结束本组。' },
+        })
+        return
+      }
+      currentPos = nextPos
+      generatedSlots.add(nextPos)
+      await route.fulfill({
+        json:
+          nextPos === 1
+            ? question(
+                '11111111-1111-4111-8111-111111111111',
+                'single_choice',
+                '1 + 1 等于？',
+                ['1', '2', '3'],
+              )
+            : question(
+                '22222222-2222-4222-8222-222222222222',
+                'fill_blank',
+                'HTTP 状态码 ____ 表示资源不存在。',
+              ),
       })
       return
     }
@@ -262,12 +301,51 @@ test('学习模式 Anki 牌组可查看卡片、重命名并按牌组练习', as
   await renamedRow.getByRole('button', { name: '开始练习' }).click()
   await expect(page.getByText('1 + 1 等于？')).toBeVisible()
   await expect(page.getByText('Anki 牌组').first()).toBeVisible()
+
+  // 答题卡：当前题/未答题位展示，支持标记与回看定位。
+  const answerSheet = page.locator('.answer-sheet')
+  await expect(answerSheet).toBeVisible()
+  await expect(answerSheet).toContainText('已答 0')
+  await expect(answerSheet.locator('.answer-cell').first()).toHaveAttribute(
+    'title',
+    /当前题/,
+  )
+  await page.getByRole('button', { name: '标记', exact: true }).click()
+  await expect(page.getByRole('button', { name: '已标记', exact: true })).toBeVisible()
+  await expect(answerSheet.locator('.answer-cell').first()).toHaveAttribute(
+    'title',
+    /已标记/,
+  )
+
+  // 未答 / 未生成题位也可点击定位；点击第 2 题生成并跳转，再点第 1 题返回。
+  await answerSheet.locator('.answer-cell').nth(1).click()
+  await expect(page.getByText('HTTP 状态码 ____ 表示资源不存在。')).toBeVisible()
+  await expect(answerSheet.locator('.answer-cell').nth(1)).toHaveAttribute(
+    'title',
+    /当前题/,
+  )
+  await answerSheet.locator('.answer-cell').first().click()
+  await expect(page.getByText('1 + 1 等于？')).toBeVisible()
+
   await page.getByRole('button', { name: /^B\s*2$/ }).click()
   await page.getByRole('button', { name: '提交答案' }).click()
   await expect(page.getByText('回答正确')).toBeVisible()
   await expect(page.getByText('下次复习')).toHaveCount(0)
+  await expect(answerSheet).toContainText('已答 1')
+  await expect(answerSheet.locator('.answer-cell').first()).toHaveAttribute(
+    'title',
+    /已答 · 正确/,
+  )
   await page.getByRole('button', { name: /下一题/ }).click()
   await expect(page.getByText('HTTP 状态码 ____ 表示资源不存在。')).toBeVisible()
+
+  // 点击答题卡第 1 题回看已作答题目，再返回当前题。
+  await answerSheet.locator('.answer-cell').first().click()
+  await expect(page.getByText('正在回看第 1 题（已作答）')).toBeVisible()
+  await expect(page.getByText('1 + 1 等于？')).toBeVisible()
+  await page.getByRole('button', { name: '返回当前题' }).click()
+  await expect(page.getByText('HTTP 状态码 ____ 表示资源不存在。')).toBeVisible()
+
   await page.getByRole('button', { name: '结束本组' }).click()
   await expect(page.getByText('本组完成')).toBeVisible()
   await expect(page.getByRole('button', { name: '再来一组' })).toBeVisible()

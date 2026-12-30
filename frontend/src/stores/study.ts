@@ -88,6 +88,29 @@ export interface AnswerResult {
   confidence_level: string
 }
 
+export interface SessionHistoryItem {
+  index: number
+  question: Question
+  result: AnswerResult
+}
+
+export interface SessionSlot {
+  index: number
+  question_id: string | null
+  question_type: QuestionType | null
+}
+
+export interface AnswerSheetEntry {
+  index: number
+  questionId: string | null
+  questionType: QuestionType | null
+  answered: boolean
+  correct: boolean
+  active: boolean
+  current: boolean
+  marked: boolean
+}
+
 export interface FinishResult {
   session_id: string
   correct_count: number
@@ -480,6 +503,8 @@ export const useStudyStore = defineStore('study', () => {
   const questionLoading = ref(false)
   const lastResult = ref<AnswerResult | null>(null)
   const sessionSize = ref(10)
+  const sessionHistory = ref<SessionHistoryItem[]>([])
+  const sessionSlots = ref<SessionSlot[]>([])
 
   const ankiDecks = ref<AnkiDeck[]>([])
   const ankiDecksLoading = ref(false)
@@ -531,6 +556,8 @@ export const useStudyStore = defineStore('study', () => {
     sessionDeck.value = null
     currentQuestion.value = null
     lastResult.value = null
+    sessionHistory.value = []
+    sessionSlots.value = []
     answered.value = []
     answeredCount.value = 0
     correctCount.value = 0
@@ -662,6 +689,8 @@ export const useStudyStore = defineStore('study', () => {
       sessionSize.value = res.size || 10
       currentQuestion.value = res.question
       lastResult.value = null
+      sessionHistory.value = []
+      sessionSlots.value = []
       answered.value = []
       answeredCount.value = 0
       correctCount.value = 0
@@ -672,6 +701,7 @@ export const useStudyStore = defineStore('study', () => {
         correct_count: 0,
         size: sessionSize.value,
       }
+      await loadSessionSlots().catch(() => undefined)
     } catch (e: any) {
       error.value = e.message
       throw e
@@ -699,6 +729,8 @@ export const useStudyStore = defineStore('study', () => {
       sessionSize.value = res.size || 10
       currentQuestion.value = res.question
       lastResult.value = null
+      sessionHistory.value = []
+      sessionSlots.value = []
       answered.value = []
       answeredCount.value = 0
       correctCount.value = 0
@@ -710,6 +742,7 @@ export const useStudyStore = defineStore('study', () => {
         size: sessionSize.value,
         deck: sessionDeck.value,
       }
+      await loadSessionSlots().catch(() => undefined)
     } catch (e: any) {
       error.value = e.message
       throw e
@@ -735,6 +768,8 @@ export const useStudyStore = defineStore('study', () => {
       sessionSize.value = res.size || 10
       currentQuestion.value = res.question
       lastResult.value = null
+      sessionHistory.value = []
+      sessionSlots.value = []
       answered.value = []
       answeredCount.value = 0
       correctCount.value = 0
@@ -745,6 +780,7 @@ export const useStudyStore = defineStore('study', () => {
         correct_count: 0,
         size: sessionSize.value,
       }
+      await loadSessionSlots().catch(() => undefined)
     } catch (e: any) {
       error.value = e.message
       throw e
@@ -780,6 +816,14 @@ export const useStudyStore = defineStore('study', () => {
       throw e
     })
     answered.value.push(res)
+    const current = currentQuestion.value
+    if (current) {
+      sessionHistory.value.push({
+        index: sessionHistory.value.length + 1,
+        question: current,
+        result: res,
+      })
+    }
     answeredCount.value++
     if (res.correct) correctCount.value++
     if (activeSession.value) {
@@ -821,6 +865,9 @@ export const useStudyStore = defineStore('study', () => {
     sessionMode.value = 'drill'
     sessionDeck.value = null
     currentQuestion.value = null
+    lastResult.value = null
+    sessionHistory.value = []
+    sessionSlots.value = []
     activeSession.value = null
     void loadDueReviews()
     return res
@@ -831,11 +878,44 @@ export const useStudyStore = defineStore('study', () => {
     questionLoading.value = true
     error.value = null
     try {
-      const query = questionType ? `?question_type=${questionType}` : ''
+      const query = questionType
+        ? `?question_type=${encodeURIComponent(questionType)}`
+        : ''
       currentQuestion.value = await request<Question>(
         `/study/sessions/${sessionId.value}/questions${query}`,
         { method: 'POST', kbId: kbId() },
       )
+      try {
+        await loadSessionSlots()
+      } catch {
+        // 题位刷新失败不影响当前题展示
+      }
+    } catch (e: any) {
+      error.value = e.message
+      throw e
+    } finally {
+      questionLoading.value = false
+    }
+  }
+
+  async function openQuestionAt(position: number, questionType?: QuestionType) {
+    if (!kbId() || !sessionId.value) throw new Error('训练未开始')
+    questionLoading.value = true
+    error.value = null
+    try {
+      const query = new URLSearchParams({ position: String(position) })
+      if (questionType) query.set('question_type', questionType)
+      currentQuestion.value = await request<Question>(
+        `/study/sessions/${sessionId.value}/questions?${query.toString()}`,
+        { method: 'POST', kbId: kbId() },
+      )
+      lastResult.value = null
+      try {
+        await loadSessionSlots()
+      } catch {
+        // 题位刷新失败不影响当前题展示
+      }
+      return currentQuestion.value
     } catch (e: any) {
       error.value = e.message
       throw e
@@ -1027,6 +1107,37 @@ export const useStudyStore = defineStore('study', () => {
     }
   }
 
+  async function loadSessionHistory() {
+    if (!kbId() || !sessionId.value) {
+      sessionHistory.value = []
+      return []
+    }
+    try {
+      const rows = await request<SessionHistoryItem[]>(
+        `/study/sessions/${sessionId.value}/history`,
+        { kbId: kbId() },
+      )
+      sessionHistory.value = rows
+      return rows
+    } catch (e: any) {
+      error.value = e.message
+      throw e
+    }
+  }
+
+  async function loadSessionSlots() {
+    if (!kbId() || !sessionId.value) {
+      sessionSlots.value = []
+      return []
+    }
+    const rows = await request<SessionSlot[]>(
+      `/study/sessions/${sessionId.value}/slots`,
+      { kbId: kbId() },
+    )
+    sessionSlots.value = rows
+    return rows
+  }
+
   async function resumeSession(): Promise<boolean> {
     if (!kbId()) return false
     await loadActiveSession()
@@ -1041,8 +1152,20 @@ export const useStudyStore = defineStore('study', () => {
     correctCount.value = active.correct_count
     lastResult.value = null
     currentQuestion.value = null
+    sessionHistory.value = []
+    sessionSlots.value = []
+    try {
+      await Promise.all([loadSessionHistory(), loadSessionSlots()])
+    } catch {
+      // 答题卡历史 / 题位读取失败不影响恢复当前题。
+    }
     if (active.question) {
       currentQuestion.value = active.question
+      try {
+        await loadSessionSlots()
+      } catch {
+        // ignore
+      }
     } else {
       await nextQuestion()
     }
@@ -1357,6 +1480,8 @@ export const useStudyStore = defineStore('study', () => {
     questionLoading,
     lastResult,
     sessionSize,
+    sessionHistory,
+    sessionSlots,
     ankiDecks,
     ankiDecksLoading,
     loadAnkiDecks,
@@ -1417,6 +1542,9 @@ export const useStudyStore = defineStore('study', () => {
     exportAnki,
     importAnki,
     loadActiveSession,
+    loadSessionHistory,
+    loadSessionSlots,
+    openQuestionAt,
     resumeSession,
     loadMistakes,
     loadMastery,

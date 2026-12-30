@@ -61,7 +61,12 @@ from app.schemas.study import (
     QuestionOut,
     StudyPlanOut,
 )
-from app.services.anki_decks import pick_anki_question, schedule_anki_question
+from app.services import study_queue
+from app.services.anki_decks import (
+    list_anki_queue_question_ids,
+    pick_anki_question,
+    schedule_anki_question,
+)
 from app.services.fsrs import (
     AGAIN,
     REVIEW_STATES,
@@ -1418,8 +1423,16 @@ async def generate_drill_question_for_session(
     previous_fingerprints: list[str] | None = None,
     used_stems: list[str] | None = None,
     question_type: str | None = None,
+    *,
+    reserved_ids: set[uuid.UUID] | None = None,
+    attempt_index: int | None = None,
 ) -> QuestionOut:
-    """为既有会话续出下一题。"""
+    """为既有会话续出下一题。
+
+    ``reserved_ids`` 是同一会话已生成但尚未作答的题位，避免为未来题位
+    预生成时与已入队题目重复；``attempt_index`` 让题型轮换按题位而不是
+    已答题数推进（答题卡跳题时仍然保持题型分布）。
+    """
     async with async_session_factory() as db:
         session = await db.get(StudySession, session_id)
         if session is None:
@@ -1448,7 +1461,12 @@ async def generate_drill_question_for_session(
                 .scalars()
                 .all()
             )
-            q = await pick_anki_question(db, kb_id, deck, answered_ids)
+            q = await pick_anki_question(
+                db,
+                kb_id,
+                deck,
+                answered_ids | set(reserved_ids or ()),
+            )
             if q is None:
                 raise StudyEngineError("该牌组的题目已全部练完，可以结束本组。")
             return _question_out(q)
@@ -1470,8 +1488,27 @@ async def generate_drill_question_for_session(
             )
         ).scalars().all()
         answered_ids = {item for item in answered_rows if item is not None}
+        reserved = set(reserved_ids or ())
+        excluded_ids = answered_ids | reserved
+        if excluded_ids:
+            excluded_rows = (
+                await db.execute(
+                    select(
+                        StudyQuestion.fingerprint, StudyQuestion.question_json
+                    ).where(StudyQuestion.id.in_(list(excluded_ids)))
+                )
+            ).all()
+            stem_set = set(stems)
+            for fp, qj in excluded_rows:
+                if fp:
+                    used.add(fp)
+                stem = str((qj or {}).get("question") or "").strip()
+                if stem and stem not in stem_set:
+                    stems.append(stem)
+                    stem_set.add(stem)
         answered = len(answered_ids)
-        qtype = pick_question_type(template, answered, question_type, allowed)
+        schedule_index = attempt_index if attempt_index is not None else answered
+        qtype = pick_question_type(template, schedule_index, question_type, allowed)
         page = await _pick_topic_page(
             db, kb_id, profile, mode=mode, topic_slug=session.topic_slug
         )
@@ -1490,7 +1527,7 @@ async def generate_drill_question_for_session(
             page_title=page.title,
             qtype=qtype,
             question_type=question_type,
-            exclude_ids=answered_ids,
+            exclude_ids=excluded_ids,
             topic_locked=bool(session.topic_slug),
         )
         if anki_q is not None:
@@ -1540,6 +1577,234 @@ async def generate_drill_question_for_session(
         if mode == "review":
             raise StudyEngineError("今日到期复习已完成，可以结束本组。")
         raise StudyEngineError("本组训练已覆盖当前可出题页的变体，换个焦点再练。")
+
+
+async def initialize_session_queue(
+    session_id: uuid.UUID,
+    *,
+    mode: str,
+    size: int = 10,
+    first_question_id: uuid.UUID | None = None,
+) -> None:
+    """为普通训练 / 复习会话初始化答题卡队列（首题已生成）。"""
+    slots = [str(first_question_id)] if first_question_id else []
+    await study_queue.init_session(
+        session_id,
+        mode=mode,
+        size=size,
+        question_ids=slots,
+        position=1 if first_question_id else 0,
+    )
+
+
+async def _ensure_session_queue(db: AsyncSession, session: StudySession) -> dict:
+    queue = await study_queue.load(session.id)
+    if queue is not None:
+        return queue
+    if (session.mode or "") == "anki":
+        deck = (session.topic_slug or "").strip()
+        ids = (
+            await list_anki_queue_question_ids(db, session.kb_id, deck)
+            if deck
+            else []
+        )
+        slots = [str(item) for item in ids]
+        position = 1 if slots else 0
+        if session.last_question_id and str(session.last_question_id) in slots:
+            position = slots.index(str(session.last_question_id)) + 1
+        return await study_queue.init_session(
+            session.id,
+            mode="anki",
+            size=len(slots),
+            question_ids=slots,
+            position=position,
+        )
+    slots: list[str] = []
+    attempt_rows = (
+        await db.execute(
+            select(StudyAttempt.question_id)
+            .where(
+                StudyAttempt.session_id == session.id,
+                StudyAttempt.question_id.isnot(None),
+            )
+            .order_by(StudyAttempt.attempted_at.asc(), StudyAttempt.id.asc())
+        )
+    ).scalars().all()
+    slots = [str(qid) for qid in attempt_rows if qid]
+    position = len(slots)
+    if session.last_question_id:
+        last_id = str(session.last_question_id)
+        if last_id in slots:
+            position = slots.index(last_id) + 1
+        else:
+            q = await db.get(StudyQuestion, session.last_question_id)
+            if q is not None:
+                slots.append(last_id)
+                position = len(slots)
+    return await study_queue.init_session(
+        session.id,
+        mode=session.mode or "drill",
+        size=10,
+        question_ids=slots,
+        position=position,
+    )
+
+
+async def initialize_anki_session_queue(
+    session_id: uuid.UUID, kb_id: uuid.UUID, deck: str
+) -> QuestionOut:
+    """Anki 牌组练习：一次物化整个牌组（按 FSRS 到期顺序），答题卡全部可点。"""
+    async with study_queue.session_lock(session_id):
+        async with async_session_factory() as db:
+            session = await db.get(StudySession, session_id)
+            if session is None or session.kb_id != kb_id:
+                raise StudyEngineError("训练会话不存在。")
+            ids = await list_anki_queue_question_ids(db, kb_id, deck)
+            if not ids:
+                raise StudyEngineError("牌组不存在或已无卡片")
+            first = await db.get(StudyQuestion, ids[0])
+            if first is None:
+                raise StudyEngineError("牌组题目不存在。")
+            await study_queue.init_session(
+                session_id,
+                mode="anki",
+                size=len(ids),
+                question_ids=[str(item) for item in ids],
+                position=1,
+            )
+            session.last_question_id = first.id
+            await db.commit()
+            return _question_out(first)
+
+
+async def get_session_slots(
+    session_id: uuid.UUID, kb_id: uuid.UUID
+) -> list[dict[str, Any]]:
+    """返回当前会话全部题位的题目 ID / 题型（未生成题位为 None）。"""
+    async with async_session_factory() as db:
+        session = await db.get(StudySession, session_id)
+        if session is None or session.kb_id != kb_id:
+            raise StudyEngineError("训练会话不存在。")
+        queue = await _ensure_session_queue(db, session)
+        size = int(queue.get("size") or 0)
+        slots = queue.get("slots") or []
+        ids: list[uuid.UUID] = []
+        for slot in slots:
+            raw = str(slot.get("question_id") or "")
+            if not raw:
+                continue
+            try:
+                ids.append(uuid.UUID(raw))
+            except ValueError:
+                continue
+        qmap: dict[uuid.UUID, str] = {}
+        if ids:
+            rows = (
+                await db.execute(
+                    select(StudyQuestion.id, StudyQuestion.question_type).where(
+                        StudyQuestion.id.in_(ids)
+                    )
+                )
+            ).all()
+            qmap = {qid: qtype for qid, qtype in rows}
+        result: list[dict[str, Any]] = []
+        for index in range(1, size + 1):
+            raw = (
+                str(slots[index - 1].get("question_id") or "")
+                if index - 1 < len(slots)
+                else ""
+            )
+            qid: uuid.UUID | None = None
+            if raw:
+                try:
+                    candidate = uuid.UUID(raw)
+                except ValueError:
+                    candidate = None
+                if candidate in qmap:
+                    qid = candidate
+            result.append(
+                {
+                    "index": index,
+                    "question_id": qid,
+                    "question_type": qmap.get(qid) if qid else None,
+                }
+            )
+        return result
+
+
+async def get_or_create_session_question(
+    session_id: uuid.UUID,
+    *,
+    position: int | None = None,
+    question_type: str | None = None,
+) -> QuestionOut:
+    """定位会话题位：已生成直接返回；普通训练按顺序生成缺失题位。"""
+    async with study_queue.session_lock(session_id):
+        async with async_session_factory() as db:
+            session = await db.get(StudySession, session_id)
+            if session is None:
+                raise StudyEngineError("训练会话不存在。")
+            if session.status != "in_progress":
+                raise StudyEngineError("该会话已结束。")
+            queue = await _ensure_session_queue(db, session)
+            size = int(queue.get("size") or 0)
+            if size <= 0:
+                raise StudyEngineError("该会话没有可用题目。")
+            if position is None:
+                target = int(queue.get("position") or 0) + 1
+                if target > size:
+                    raise StudyEngineError("该会话的题目已全部练完，可以结束本组。")
+            else:
+                target = int(position)
+                if target < 1 or target > size:
+                    raise StudyEngineError("题号超出本组范围。")
+            slots = list(queue.get("slots") or [])
+            q: StudyQuestion | None = None
+            if target <= len(slots):
+                raw = str(slots[target - 1].get("question_id") or "")
+                if raw:
+                    try:
+                        qid = uuid.UUID(raw)
+                    except ValueError:
+                        qid = None
+                    if qid is not None:
+                        q = await db.get(StudyQuestion, qid)
+                        if q is not None and q.cache_status != "active":
+                            q = None
+            while q is None:
+                if len(slots) >= target:
+                    slots = slots[: target - 1]
+                    queue["slots"] = slots
+                reserved: set[uuid.UUID] = set()
+                for slot in slots:
+                    raw = str(slot.get("question_id") or "")
+                    if not raw:
+                        continue
+                    try:
+                        reserved.add(uuid.UUID(raw))
+                    except ValueError:
+                        continue
+                next_pos = len(slots) + 1
+                generated = await generate_drill_question_for_session(
+                    session_id,
+                    question_type=question_type if next_pos == target else None,
+                    reserved_ids=reserved,
+                    attempt_index=next_pos - 1,
+                )
+                slots.append({"question_id": str(generated.id)})
+                queue["slots"] = slots
+                await study_queue.save(queue)
+                if next_pos == target:
+                    q = await db.get(StudyQuestion, generated.id)
+                    if q is None:
+                        raise StudyEngineError("题目生成失败。")
+            queue["position"] = target
+            queue["slots"] = slots
+            await study_queue.save(queue)
+            session.last_question_id = q.id
+            await db.commit()
+            page = await _page_for_question(db, q)
+            return _question_out(q, page.slug if page else None, page.title if page else None)
 
 
 async def generate_variant(
@@ -2092,6 +2357,142 @@ async def grade_and_record(
         )
 
 
+def _attempt_answer_out(q: StudyQuestion, attempt: StudyAttempt) -> AnswerOut:
+    """把一条作答记录还原成前端可回看的 AnswerOut。"""
+    qj = q.question_json or {}
+    ans = q.answer_json or {}
+    qtype = q.question_type or "single_choice"
+    breakdown = attempt.score_breakdown_json or {}
+    options = [str(item) for item in (qj.get("options") or [])]
+    correct_index = _to_int(ans.get("correct_index", qj.get("answer_index", -1)), -1)
+    raw_correct_indexes = ans.get("correct_indexes") or qj.get("answer_indexes") or []
+    correct_indexes = sorted(
+        {_to_int(item, -1) for item in raw_correct_indexes if _to_int(item, -1) >= 0}
+    )
+    raw_selected_indexes = breakdown.get("selected_indexes") or []
+    selected_indexes = sorted(
+        {_to_int(item, -1) for item in raw_selected_indexes if _to_int(item, -1) >= 0}
+    )
+
+    def _option_label(index: int) -> str:
+        if 0 <= index < len(options):
+            return f"{chr(ord('A') + index)}. {options[index]}"
+        if 0 <= index < 26:
+            return chr(ord("A") + index)
+        return ""
+
+    if qtype == "multiple_choice":
+        correct_answer = "、".join(_option_label(index) for index in correct_indexes)
+    elif qtype in ("single_choice", "true_false"):
+        correct_answer = _option_label(correct_index)
+    elif qtype == "fill_blank":
+        accepted = [str(item) for item in (ans.get("accepted_answers") or []) if str(item).strip()]
+        correct_answer = " / ".join(accepted)
+    else:
+        correct_answer = str(ans.get("reference_answer") or "")
+
+    dimensions: list[GradingDimension] = []
+    for item in breakdown.get("dimensions") or []:
+        if not isinstance(item, dict):
+            continue
+        dimensions.append(
+            GradingDimension(
+                key=str(item.get("key") or ""),
+                label=str(item.get("label") or ""),
+                score=float(item.get("score") or 0),
+                max_score=float(item.get("max_score") or 0),
+                comment=str(item.get("comment") or ""),
+            )
+        )
+
+    explanation = str(qj.get("explanation") or "")
+    if qtype in SUBJECTIVE_TYPES:
+        comments = "\n".join(
+            dim.comment for dim in dimensions if dim.comment
+        ).strip()
+        if comments:
+            explanation = (
+                f"{comments}\n\n评分依据：{explanation}" if explanation else comments
+            )
+
+    if qtype in SUBJECTIVE_TYPES:
+        max_score = 100.0
+        score = round(float(attempt.llm_score or 0) * max_score, 2)
+    else:
+        max_score = 1.0
+        score = max_score if attempt.correct else 0.0
+
+    review_due_at = None
+    fsrs = qj.get("anki_fsrs")
+    if isinstance(fsrs, dict) and fsrs.get("due_at"):
+        try:
+            review_due_at = datetime.fromisoformat(
+                str(fsrs["due_at"]).replace("Z", "+00:00")
+            )
+        except ValueError:
+            review_due_at = None
+
+    return AnswerOut(
+        correct=bool(attempt.correct),
+        score=score,
+        max_score=max_score,
+        explanation=explanation,
+        cite_slug=q.topic_slug or qj.get("cite_slug"),
+        correct_index=correct_index,
+        correct_indexes=correct_indexes,
+        correct_answer=correct_answer,
+        selected_index=attempt.selected_index,
+        selected_indexes=selected_indexes,
+        user_answer=attempt.user_answer or "",
+        question_type=qtype,
+        dimensions=dimensions,
+        mastery={},
+        review_due_at=review_due_at,
+        variant_available=False,
+        confidence_level=q.confidence_level or "unverified",
+    )
+
+
+async def get_session_history(
+    session_id: uuid.UUID, kb_id: uuid.UUID
+) -> list[tuple[QuestionOut, AnswerOut]]:
+    """返回会话内已作答的题目（按作答顺序）及判分结果，用于答题卡回看。"""
+    async with async_session_factory() as db:
+        session = await db.get(StudySession, session_id)
+        if session is None or session.kb_id != kb_id:
+            raise StudyEngineError("训练会话不存在。")
+        rows = (
+            await db.execute(
+                select(StudyAttempt, StudyQuestion)
+                .join(StudyQuestion, StudyAttempt.question_id == StudyQuestion.id)
+                .where(
+                    StudyAttempt.session_id == session_id,
+                    StudyAttempt.question_id.isnot(None),
+                )
+                .order_by(StudyAttempt.attempted_at.asc(), StudyAttempt.id.asc())
+            )
+        ).all()
+        page_ids = {q.wiki_page_id for _, q in rows if q.wiki_page_id}
+        pages: dict[uuid.UUID, tuple[str, str]] = {}
+        if page_ids:
+            page_rows = (
+                await db.execute(
+                    select(WikiPage.id, WikiPage.slug, WikiPage.title).where(
+                        WikiPage.id.in_(page_ids)
+                    )
+                )
+            ).all()
+            pages = {pid: (slug, title) for pid, slug, title in page_rows}
+        items: list[tuple[QuestionOut, AnswerOut]] = []
+        for attempt, q in rows:
+            page = pages.get(q.wiki_page_id) if q.wiki_page_id else None
+            question = _question_out(
+                q, page[0] if page else None, page[1] if page else None
+            )
+            items.append((question, _attempt_answer_out(q, attempt)))
+        return items
+
+
 async def finish_session(session_id: uuid.UUID) -> dict:
     """结束会话：正确率、薄弱知识点、形态建议与休息提示。"""
     async with async_session_factory() as db:
@@ -2180,6 +2581,7 @@ async def finish_session(session_id: uuid.UUID) -> dict:
             if minutes >= 90:
                 break_hint = "本组学习已超过 90 分钟，建议起身休息 10 分钟再继续。"
 
+        await study_queue.delete(session_id)
         return {
             "session_id": session_id,
             "correct_count": correct_count,

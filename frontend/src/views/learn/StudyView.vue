@@ -12,6 +12,7 @@ import { request } from '@/api/client'
 import {
   useStudyStore,
   QUESTION_TYPE_LABEL,
+  type AnswerSheetEntry,
   type DrillAnswerPayload,
   type FinishResult,
   type QuestionType,
@@ -22,6 +23,7 @@ import KiwiEmpty from '@/components/ui/KiwiEmpty.vue'
 import StudyProfileCard from '@/components/study/StudyProfileCard.vue'
 import OnboardingChat from '@/components/study/OnboardingChat.vue'
 import DrillCard from '@/components/study/DrillCard.vue'
+import AnswerSheet from '@/components/study/AnswerSheet.vue'
 import MasteryPanel from '@/components/study/MasteryPanel.vue'
 import MistakesView from '@/components/study/MistakesView.vue'
 import ReviewQueue from '@/components/study/ReviewQueue.vue'
@@ -138,6 +140,243 @@ const finishResult = ref<FinishResult | null>(null)
 const drillLoading = ref(false)
 const answerLoading = ref(false)
 
+// ---------- 答题卡：回看历史 / 标记 / 定位 ----------
+const reviewIndex = ref<number | null>(null)
+const answerSheetOpen = ref(false)
+const jumpPosition = ref<number | null>(null)
+const markedIds = ref<string[]>([])
+
+const reviewing = computed(
+  () =>
+    reviewIndex.value !== null &&
+    reviewIndex.value >= 0 &&
+    reviewIndex.value < study.sessionHistory.length,
+)
+const reviewEntry = computed(() =>
+  reviewing.value && reviewIndex.value !== null
+    ? study.sessionHistory[reviewIndex.value]
+    : null,
+)
+const reviewNumber = computed(() =>
+  reviewing.value && reviewIndex.value !== null ? reviewIndex.value + 1 : null,
+)
+const displayQuestion = computed(
+  () => reviewEntry.value?.question || study.currentQuestion,
+)
+const displayResult = computed(
+  () => reviewEntry.value?.result || study.lastResult,
+)
+const displayedQuestionNumber = computed(() =>
+  reviewNumber.value !== null
+    ? reviewNumber.value
+    : study.answeredCount + (study.lastResult ? 0 : 1),
+)
+const displayedMarked = computed(
+  () => !!displayQuestion.value && markedIds.value.includes(displayQuestion.value.id),
+)
+const canReviewPrev = computed(
+  () => reviewing.value && reviewIndex.value !== null && reviewIndex.value > 0,
+)
+const canReviewNext = computed(
+  () =>
+    reviewing.value &&
+    reviewIndex.value !== null &&
+    reviewIndex.value < study.sessionHistory.length - 1,
+)
+
+const answerSheetEntries = computed<AnswerSheetEntry[]>(() => {
+  const total = Math.max(0, study.sessionSize)
+  const history = study.sessionHistory
+  const displayedId = displayQuestion.value?.id || null
+  const liveId = study.currentQuestion?.id || null
+  const marks = markedIds.value
+  const entries: AnswerSheetEntry[] = []
+  for (let i = 0; i < total; i += 1) {
+    const historyItem = history[i]
+    if (historyItem) {
+      const qid = historyItem.question.id
+      entries.push({
+        index: i + 1,
+        questionId: qid,
+        questionType: historyItem.question.question_type,
+        answered: true,
+        correct: historyItem.result.correct,
+        active: displayedId === qid,
+        current: liveId === qid && !!study.lastResult,
+        marked: marks.includes(qid),
+      })
+      continue
+    }
+    const slot = study.sessionSlots[i]
+    if (slot && slot.question_id) {
+      const qid = slot.question_id
+      entries.push({
+        index: i + 1,
+        questionId: qid,
+        questionType: slot.question_type,
+        answered: false,
+        correct: false,
+        active: displayedId === qid,
+        current: liveId === qid && !study.lastResult,
+        marked: marks.includes(qid),
+      })
+      continue
+    }
+    if (
+      i === study.answeredCount &&
+      study.currentQuestion &&
+      !study.lastResult
+    ) {
+      const q = study.currentQuestion
+      entries.push({
+        index: i + 1,
+        questionId: q.id,
+        questionType: q.question_type,
+        answered: false,
+        correct: false,
+        active: displayedId === q.id,
+        current: true,
+        marked: marks.includes(q.id),
+      })
+      continue
+    }
+    entries.push({
+      index: i + 1,
+      questionId: null,
+      questionType: null,
+      answered: false,
+      correct: false,
+      active: false,
+      current: false,
+      marked: false,
+    })
+  }
+  return entries
+})
+const answerSheetAnsweredCount = computed(
+  () => answerSheetEntries.value.filter((entry) => entry.answered).length,
+)
+const answerSheetCorrectCount = computed(
+  () =>
+    answerSheetEntries.value.filter((entry) => entry.answered && entry.correct)
+      .length,
+)
+const answerSheetMarkedCount = computed(
+  () => answerSheetEntries.value.filter((entry) => entry.marked).length,
+)
+const marksStorageKey = computed(() => {
+  if (!kbs.activeLearnKbId || !study.sessionId) return ''
+  return `kiwi.study.marks.v1.${kbs.activeLearnKbId}.${study.sessionId}`
+})
+
+function loadMarks() {
+  if (!marksStorageKey.value) {
+    markedIds.value = []
+    return
+  }
+  try {
+    const raw = localStorage.getItem(marksStorageKey.value)
+    const parsed = raw ? JSON.parse(raw) : []
+    markedIds.value = Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : []
+  } catch {
+    markedIds.value = []
+  }
+}
+
+function persistMarks() {
+  if (!marksStorageKey.value) return
+  try {
+    localStorage.setItem(marksStorageKey.value, JSON.stringify(markedIds.value))
+  } catch {
+    /* 本地存储不可用时仅保留内存标记 */
+  }
+}
+
+function toggleMark(questionId?: string | null) {
+  const id = questionId || displayQuestion.value?.id
+  if (!id) return
+  if (markedIds.value.includes(id)) {
+    markedIds.value = markedIds.value.filter((item) => item !== id)
+  } else {
+    markedIds.value = [...markedIds.value, id]
+  }
+  persistMarks()
+}
+
+async function selectAnswerSheet(entry: AnswerSheetEntry) {
+  if (study.questionLoading) return
+  const liveId = study.currentQuestion?.id
+  if (entry.answered && entry.questionId) {
+    if (study.lastResult && entry.questionId === liveId) {
+      // 刚答完、等待点击下一题的最新一题保持实时状态，保留「下一题」按钮。
+      reviewIndex.value = null
+    } else {
+      reviewIndex.value = entry.index - 1
+    }
+    answerSheetOpen.value = false
+    scrollMainTop()
+    return
+  }
+  if (entry.questionId && entry.questionId === liveId) {
+    reviewIndex.value = null
+    answerSheetOpen.value = false
+    scrollMainTop()
+    return
+  }
+  // 未答（含尚未生成的未来题位）：定位并打开该题，必要时按顺序生成。
+  reviewIndex.value = null
+  answerSheetOpen.value = false
+  jumpPosition.value = entry.index
+  try {
+    await study.openQuestionAt(
+      entry.index,
+      study.sessionMode === 'anki' || typeChoice.value === 'auto'
+        ? undefined
+        : typeChoice.value,
+    )
+    scrollMainTop()
+  } catch (e: any) {
+    const message = String(e.message || '')
+    if (message.includes('练完') || message.includes('已完成')) {
+      await finish()
+      return
+    }
+    toast.error(e.message || '打开题目失败')
+  } finally {
+    jumpPosition.value = null
+  }
+}
+
+function scrollMainTop() {
+  const main = document.querySelector('main')
+  main?.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+function stepReview(delta: number) {
+  if (!reviewing.value || reviewIndex.value === null) return
+  const next = Math.min(
+    study.sessionHistory.length - 1,
+    Math.max(0, reviewIndex.value + delta),
+  )
+  reviewIndex.value = next
+}
+
+function returnToLive() {
+  reviewIndex.value = null
+}
+
+watch(
+  marksStorageKey,
+  () => {
+    reviewIndex.value = null
+    answerSheetOpen.value = false
+    loadMarks()
+  },
+  { immediate: true },
+)
+
 const TYPE_OPTIONS: Array<{ value: TypeChoice; label: string; desc: string }> = [
   { value: 'auto', label: '自动轮换', desc: '按模板与掌握度混合出题' },
   { value: 'single_choice', label: '单选题', desc: '四选一，快速检验' },
@@ -156,6 +395,8 @@ async function startTrain(mode: StudyMode = 'drill', topicSlug?: string) {
   }
   finishResult.value = null
   finishedDeck.value = null
+  reviewIndex.value = null
+  answerSheetOpen.value = false
   trainMode.value = mode
   drillLoading.value = true
   active.value = 'train'
@@ -197,6 +438,8 @@ async function startWeak() {
   }
   finishResult.value = null
   finishedDeck.value = null
+  reviewIndex.value = null
+  answerSheetOpen.value = false
   drillLoading.value = true
   active.value = 'train'
   try {
@@ -211,6 +454,8 @@ async function startWeak() {
 async function startAnki(deck: string) {
   finishResult.value = null
   finishedDeck.value = null
+  reviewIndex.value = null
+  answerSheetOpen.value = false
   drillLoading.value = true
   active.value = 'train'
   try {
@@ -229,6 +474,8 @@ async function resumeTraining() {
   drillLoading.value = true
   finishResult.value = null
   finishedDeck.value = null
+  reviewIndex.value = null
+  answerSheetOpen.value = false
   try {
     const ok = await study.resumeSession()
     if (!ok) {
@@ -259,6 +506,7 @@ function startFromReview(mode: StudyMode) {
 async function onAnswer(payload: DrillAnswerPayload) {
   const q = study.currentQuestion
   if (!q) return
+  reviewIndex.value = null
   answerLoading.value = true
   try {
     const res = await study.submitAnswer({
@@ -277,6 +525,7 @@ async function onAnswer(payload: DrillAnswerPayload) {
 }
 
 async function onNext() {
+  reviewIndex.value = null
   finishResult.value = null
   if (study.answeredCount >= study.sessionSize) {
     await finish()
@@ -304,6 +553,8 @@ async function onNext() {
 }
 
 async function finish() {
+  reviewIndex.value = null
+  answerSheetOpen.value = false
   const deck = study.sessionMode === 'anki' ? study.sessionDeck : null
   try {
     const res = await study.finishSession()
@@ -366,7 +617,7 @@ async function onFeedback(kind: 'content' | 'grading' | 'source') {
 
 async function openCite(slug: string) {
   if (!slug) return
-  const current = study.currentQuestion
+  const current = displayQuestion.value
   let pageId =
     current && current.cite_slug === slug ? current.cite_page_id || null : null
   if (!pageId && kbs.activeLearnKbId) {
@@ -764,8 +1015,8 @@ onMounted(() => {
 
         <!-- 进行中 -->
         <div v-else-if="study.currentQuestion" class="space-y-3">
-          <div class="flex items-center justify-between px-1 text-[11px] text-slate-400">
-            <span class="flex items-center gap-1.5 flex-wrap">
+          <div class="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
+            <span class="flex min-w-0 items-center gap-1.5 flex-wrap">
               <span
                 class="px-1.5 py-0.5 rounded text-[10px] font-medium"
                 :class="
@@ -785,27 +1036,108 @@ onMounted(() => {
               >
                 {{ study.sessionDeck }}
               </span>
-              <span>{{ QUESTION_TYPE_LABEL[study.currentQuestion.question_type] || '题目' }}</span>
+              <span>
+                {{ QUESTION_TYPE_LABEL[(displayQuestion || study.currentQuestion).question_type] || '题目' }}
+              </span>
               <span class="text-slate-300">·</span>
-              <span>第 {{ study.answeredCount + (study.lastResult ? 0 : 1) }} 题</span>
+              <span>第 {{ displayedQuestionNumber }} 题</span>
               <span class="text-slate-300">/ {{ study.sessionSize }}</span>
+              <span
+                v-if="reviewing"
+                class="rounded bg-amber-100/80 px-1.5 py-0.5 text-[10px] text-amber-700"
+              >
+                回看
+              </span>
             </span>
-            <button class="kiwi-btn-ghost !px-2 !py-1 !text-xs" @click="finish">
-              结束本组
-            </button>
+            <div class="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                class="kiwi-btn-ghost !px-2 !py-1 !text-xs"
+                :class="displayedMarked ? '!text-amber-600' : ''"
+                :title="displayedMarked ? '取消标记' : '标记本题'"
+                @click="toggleMark()"
+              >
+                <KiwiIcon name="flag" :size="12" />
+                {{ displayedMarked ? '已标记' : '标记' }}
+              </button>
+              <button
+                type="button"
+                class="kiwi-btn-ghost !px-2 !py-1 !text-xs lg:hidden"
+                @click="answerSheetOpen = true"
+              >
+                <KiwiIcon name="listOrdered" :size="12" />
+                答题卡 {{ answerSheetAnsweredCount }}/{{ study.sessionSize }}
+              </button>
+              <button class="kiwi-btn-ghost !px-2 !py-1 !text-xs" @click="finish">
+                结束本组
+              </button>
+            </div>
           </div>
-          <DrillCard
-            :question="study.currentQuestion"
-            :result="study.lastResult"
-            :submitting="answerLoading"
-            :is-last="study.answeredCount >= study.sessionSize"
-            @answer="onAnswer"
-            @next="onNext"
-            @cite="openCite"
-            @variant="onVariant"
-            @verify="onVerify"
-            @feedback="onFeedback"
-          />
+
+          <div
+            v-if="reviewing"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-[11.5px] text-amber-700"
+          >
+            <span class="flex items-center gap-1.5">
+              <KiwiIcon name="flag" :size="12" />
+              正在回看第 {{ reviewNumber }} 题（已作答）
+            </span>
+            <div class="flex items-center gap-1">
+              <button
+                type="button"
+                class="kiwi-btn-ghost !px-2 !py-1 !text-[11px] disabled:opacity-40"
+                :disabled="!canReviewPrev"
+                @click="stepReview(-1)"
+              >
+                上一题
+              </button>
+              <button
+                type="button"
+                class="kiwi-btn-ghost !px-2 !py-1 !text-[11px] disabled:opacity-40"
+                :disabled="!canReviewNext"
+                @click="stepReview(1)"
+              >
+                下一题
+              </button>
+              <button
+                type="button"
+                class="kiwi-btn-secondary !px-2.5 !py-1 !text-[11px]"
+                @click="returnToLive"
+              >
+                返回当前题
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="jumpPosition !== null"
+            class="flex items-center justify-center gap-2 rounded-xl border border-kiwi-100 bg-kiwi-50/70 px-3 py-2.5 text-xs text-kiwi-700"
+          >
+            <KiwiIcon name="loader" :size="13" spin />
+            正在准备第 {{ jumpPosition }} 题…
+          </div>
+
+          <div
+            :class="
+              jumpPosition !== null
+                ? 'pointer-events-none opacity-50 transition-opacity'
+                : ''
+            "
+          >
+            <DrillCard
+              :question="displayQuestion || study.currentQuestion"
+              :result="displayResult"
+              :submitting="answerLoading"
+              :is-last="study.answeredCount >= study.sessionSize"
+              :review="reviewing"
+              @answer="onAnswer"
+              @next="onNext"
+              @cite="openCite"
+              @variant="onVariant"
+              @verify="onVerify"
+              @feedback="onFeedback"
+            />
+          </div>
         </div>
 
         <!-- 已完成 -->
@@ -863,12 +1195,59 @@ onMounted(() => {
       </div>
     </main>
 
-    <!-- 右栏：掌握度 -->
+    <!-- 右栏：答题时展示答题卡，其余页面展示掌握度 -->
     <aside
       v-if="showRight"
       class="hidden w-72 shrink-0 border-l border-slate-200/50 bg-white/40 backdrop-blur-xl p-4 overflow-y-auto lg:block 2xl:w-80 min-[3400px]:w-96"
     >
-      <MasteryPanel @open-plan="active = 'plan'" @open-review="active = 'review'" />
+      <AnswerSheet
+        v-if="active === 'train' && study.currentQuestion"
+        :entries="answerSheetEntries"
+        :answered-count="answerSheetAnsweredCount"
+        :correct-count="answerSheetCorrectCount"
+        :marked-count="answerSheetMarkedCount"
+        :total="study.sessionSize"
+        :loading="study.questionLoading"
+        class="sticky top-4"
+        @select="selectAnswerSheet"
+        @toggle-mark="toggleMark"
+      />
+      <MasteryPanel v-else @open-plan="active = 'plan'" @open-review="active = 'review'" />
     </aside>
+
+    <!-- 窄屏答题卡抽屉 -->
+    <Teleport to="html">
+      <Transition name="fade">
+        <div
+          v-if="answerSheetOpen"
+          class="fixed inset-0 z-[80] flex justify-end bg-slate-900/25 backdrop-blur-sm lg:hidden"
+          @mousedown.self="answerSheetOpen = false"
+        >
+          <div class="h-full w-[min(88vw,330px)] overflow-y-auto border-l border-white/60 bg-white/95 p-3 shadow-lifted backdrop-blur-xl">
+            <div class="mb-2 flex items-center justify-between px-1">
+              <span class="text-[12px] font-semibold text-slate-700">答题卡</span>
+              <button
+                type="button"
+                class="kiwi-btn-ghost !p-1"
+                title="关闭答题卡"
+                @click="answerSheetOpen = false"
+              >
+                <KiwiIcon name="close" :size="14" />
+              </button>
+            </div>
+            <AnswerSheet
+              :entries="answerSheetEntries"
+              :answered-count="answerSheetAnsweredCount"
+              :correct-count="answerSheetCorrectCount"
+              :marked-count="answerSheetMarkedCount"
+              :total="study.sessionSize"
+              :loading="study.questionLoading"
+              @select="selectAnswerSheet"
+              @toggle-mark="toggleMark"
+            />
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
