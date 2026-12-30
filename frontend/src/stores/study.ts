@@ -94,6 +94,13 @@ export interface SessionHistoryItem {
   result: AnswerResult
 }
 
+export interface MistakePracticeFilters {
+  questionType?: QuestionType
+  topicSlug?: string
+  deck?: string
+  date?: string
+}
+
 export interface SessionSlot {
   index: number
   question_id: string | null
@@ -141,6 +148,16 @@ export interface Mistake {
   difficulty: string
   created_at: string
   confidence_level: string
+  /** 导入的 Anki 牌组名；普通题目为空 */
+  deck?: string
+}
+
+export interface MistakeGroup {
+  key: string
+  label: string
+  count: number
+  question_types: Record<string, number>
+  last_at?: string | null
 }
 
 export interface MasteryItem {
@@ -219,7 +236,7 @@ export interface ActiveSession {
   deck?: string | null
 }
 
-export type StudyMode = 'drill' | 'review' | 'anki'
+export type StudyMode = 'drill' | 'review' | 'anki' | 'mistakes'
 
 export interface AnkiDeck {
   name: string
@@ -523,6 +540,9 @@ export const useStudyStore = defineStore('study', () => {
   const mistakes = ref<Mistake[]>([])
   const mistakesLoading = ref(false)
   const mistakesTotal = ref(0)
+  const mistakeGroups = ref<MistakeGroup[]>([])
+  const mistakeGroupsLoading = ref(false)
+  const mistakeGroupsTotal = ref(0)
 
   const mastery = ref<MasteryItem[]>([])
   const masteryCoverage = ref(0)
@@ -776,6 +796,52 @@ export const useStudyStore = defineStore('study', () => {
       activeSession.value = {
         session_id: res.session_id,
         mode: sessionMode.value,
+        answered_count: 0,
+        correct_count: 0,
+        size: sessionSize.value,
+      }
+      await loadSessionSlots().catch(() => undefined)
+    } catch (e: any) {
+      error.value = e.message
+      throw e
+    } finally {
+      questionLoading.value = false
+    }
+  }
+
+  async function startMistakesDrill(filters: MistakePracticeFilters = {}) {
+    if (!kbId()) return
+    questionLoading.value = true
+    error.value = null
+    try {
+      const query = new URLSearchParams({ mode: 'mistakes' })
+      if (filters.questionType) query.set('question_type', filters.questionType)
+      if (filters.topicSlug) query.set('topic_slug', filters.topicSlug)
+      if (filters.deck !== undefined) query.set('deck', filters.deck)
+      if (filters.date) query.set('date', filters.date)
+      const res = await request<{
+        session_id: string
+        mode: StudyMode
+        size: number
+        question: Question
+      }>(`/study/sessions?${query.toString()}`, {
+        method: 'POST',
+        kbId: kbId(),
+      })
+      sessionId.value = res.session_id
+      sessionMode.value = 'mistakes'
+      sessionDeck.value = null
+      sessionSize.value = res.size || 10
+      currentQuestion.value = res.question
+      lastResult.value = null
+      sessionHistory.value = []
+      sessionSlots.value = []
+      answered.value = []
+      answeredCount.value = 0
+      correctCount.value = 0
+      activeSession.value = {
+        session_id: res.session_id,
+        mode: 'mistakes',
         answered_count: 0,
         correct_count: 0,
         size: sessionSize.value,
@@ -1173,7 +1239,14 @@ export const useStudyStore = defineStore('study', () => {
   }
 
   // ---------- 错题本 ----------
-  async function loadMistakes(filters: { questionType?: string; topicSlug?: string } = {}) {
+  async function loadMistakes(
+    filters: {
+      questionType?: string
+      topicSlug?: string
+      deck?: string | null
+      date?: string | null
+    } = {},
+  ) {
     if (!kbId()) return
     mistakesLoading.value = true
     error.value = null
@@ -1181,6 +1254,10 @@ export const useStudyStore = defineStore('study', () => {
       const query = new URLSearchParams({ limit: '300' })
       if (filters.questionType) query.set('question_type', filters.questionType)
       if (filters.topicSlug) query.set('topic_slug', filters.topicSlug)
+      if (filters.deck !== undefined && filters.deck !== null) {
+        query.set('deck', filters.deck)
+      }
+      if (filters.date) query.set('date', filters.date)
       const suffix = `?${query.toString()}`
       const res = await request<{ total: number; items: Mistake[] }>(
         `/study/mistakes${suffix}`,
@@ -1192,6 +1269,31 @@ export const useStudyStore = defineStore('study', () => {
       error.value = e.message
     } finally {
       mistakesLoading.value = false
+    }
+  }
+
+  async function loadMistakeGroups(
+    groupBy: 'deck' | 'date',
+    filters: { questionType?: string; topicSlug?: string } = {},
+  ) {
+    if (!kbId()) return
+    mistakeGroupsLoading.value = true
+    error.value = null
+    try {
+      const query = new URLSearchParams({ group_by: groupBy })
+      if (filters.questionType) query.set('question_type', filters.questionType)
+      if (filters.topicSlug) query.set('topic_slug', filters.topicSlug)
+      const res = await request<{
+        group_by: string
+        total: number
+        items: MistakeGroup[]
+      }>(`/study/mistakes/aggregate?${query.toString()}`, { kbId: kbId() })
+      mistakeGroups.value = res.items
+      mistakeGroupsTotal.value = res.total
+    } catch (e: any) {
+      error.value = e.message
+    } finally {
+      mistakeGroupsLoading.value = false
     }
   }
 
@@ -1503,6 +1605,9 @@ export const useStudyStore = defineStore('study', () => {
     mistakes,
     mistakesLoading,
     mistakesTotal,
+    mistakeGroups,
+    mistakeGroupsLoading,
+    mistakeGroupsTotal,
     mastery,
     masteryCoverage,
     masteryTotal,
@@ -1532,6 +1637,7 @@ export const useStudyStore = defineStore('study', () => {
     deleteTemplate,
     startDrill,
     startWeakDrill,
+    startMistakesDrill,
     submitAnswer,
     finishSession,
     nextQuestion,
@@ -1547,6 +1653,7 @@ export const useStudyStore = defineStore('study', () => {
     openQuestionAt,
     resumeSession,
     loadMistakes,
+    loadMistakeGroups,
     loadMastery,
     loadLearnGraph,
     loadPlan,

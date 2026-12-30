@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import random
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -2594,12 +2595,20 @@ async def finish_session(session_id: uuid.UUID) -> dict:
         }
 
 
+def _local_date(value: datetime) -> str:
+    if value.tzinfo is not None:
+        value = value.astimezone()
+    return value.strftime("%Y-%m-%d")
+
+
 async def list_mistakes(
     db: AsyncSession,
     kb_id: uuid.UUID,
     question_type: str | None = None,
     topic_slug: str | None = None,
     limit: int = 100,
+    deck: str | None = None,
+    date: str | None = None,
 ) -> tuple[list[dict], int]:
     rows = await StudyAttemptRepo(db).list_wrong(kb_id)
     page_ids = {q.wiki_page_id for _, q in rows if q.wiki_page_id}
@@ -2622,6 +2631,11 @@ async def list_mistakes(
         if question_type and (q.question_type or "single_choice") != question_type:
             continue
         if topic_slug and slug != topic_slug:
+            continue
+        row_deck = str(qj.get("deck") or "")
+        if deck is not None and row_deck != deck:
+            continue
+        if date and _local_date(attempt.created_at) != date:
             continue
         ans = q.answer_json or {}
         breakdown = attempt.score_breakdown_json or {}
@@ -2649,9 +2663,145 @@ async def list_mistakes(
                 "difficulty": q.difficulty,
                 "created_at": attempt.created_at,
                 "confidence_level": q.confidence_level or "unverified",
+                "deck": row_deck,
             }
         )
     return items[:limit], len(items)
+
+
+async def aggregate_mistakes(
+    db: AsyncSession,
+    kb_id: uuid.UUID,
+    group_by: str = "deck",
+    question_type: str | None = None,
+    topic_slug: str | None = None,
+) -> tuple[int, list[dict]]:
+    """错题聚合：按 Anki 牌组或本地日期分组计数。"""
+    rows = await StudyAttemptRepo(db).list_wrong(kb_id)
+    page_ids = {q.wiki_page_id for _, q in rows if q.wiki_page_id}
+    slug_map: dict[uuid.UUID, str] = {}
+    if page_ids:
+        slug_rows = (
+            await db.execute(
+                select(WikiPage.id, WikiPage.slug).where(WikiPage.id.in_(page_ids))
+            )
+        ).all()
+        slug_map = {pid: slug for pid, slug in slug_rows}
+    groups: dict[str, dict] = {}
+    total = 0
+    for attempt, q in rows:
+        qj = q.question_json or {}
+        qtype = q.question_type or "single_choice"
+        if question_type and qtype != question_type:
+            continue
+        if topic_slug:
+            slug = q.topic_slug or slug_map.get(q.wiki_page_id) or qj.get("cite_slug", "")
+            if slug != topic_slug:
+                continue
+        row_deck = str(qj.get("deck") or "")
+        if group_by == "date":
+            key = _local_date(attempt.created_at)
+            label = key
+        else:
+            key = row_deck
+            label = row_deck or "普通练习"
+        group = groups.get(key)
+        if group is None:
+            group = {
+                "key": key,
+                "label": label,
+                "count": 0,
+                "question_types": {},
+                "last_at": None,
+            }
+            groups[key] = group
+        group["count"] += 1
+        group["question_types"][qtype] = group["question_types"].get(qtype, 0) + 1
+        created = attempt.created_at
+        if group["last_at"] is None or created > group["last_at"]:
+            group["last_at"] = created
+        total += 1
+    values = list(groups.values())
+    if group_by == "date":
+        values.sort(key=lambda item: item["key"], reverse=True)
+    else:
+        values.sort(key=lambda item: (-item["count"], item["label"]))
+    return total, values
+
+
+async def list_mistake_question_ids(
+    db: AsyncSession,
+    kb_id: uuid.UUID,
+    *,
+    question_type: str | None = None,
+    topic_slug: str | None = None,
+    deck: str | None = None,
+    date: str | None = None,
+) -> list[uuid.UUID]:
+    """当前筛选条件下的错题题目 ID（按题目去重，随机顺序）。"""
+    rows = await StudyAttemptRepo(db).list_wrong(kb_id)
+    page_ids = {q.wiki_page_id for _, q in rows if q.wiki_page_id}
+    slug_map: dict[uuid.UUID, str] = {}
+    if topic_slug and page_ids:
+        slug_rows = (
+            await db.execute(
+                select(WikiPage.id, WikiPage.slug).where(WikiPage.id.in_(page_ids))
+            )
+        ).all()
+        slug_map = {pid: slug for pid, slug in slug_rows}
+    ids: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for attempt, q in rows:
+        if q.id in seen or q.cache_status != "active":
+            continue
+        qj = q.question_json or {}
+        qtype = q.question_type or "single_choice"
+        if question_type and qtype != question_type:
+            continue
+        if topic_slug:
+            slug = q.topic_slug or slug_map.get(q.wiki_page_id) or qj.get("cite_slug", "")
+            if slug != topic_slug:
+                continue
+        row_deck = str(qj.get("deck") or "")
+        if deck is not None and row_deck != deck:
+            continue
+        if date and _local_date(attempt.created_at) != date:
+            continue
+        seen.add(q.id)
+        ids.append(q.id)
+    random.shuffle(ids)
+    return ids
+
+
+async def initialize_fixed_session_queue(
+    session_id: uuid.UUID,
+    kb_id: uuid.UUID,
+    question_ids: list[uuid.UUID],
+    *,
+    mode: str,
+) -> QuestionOut:
+    """用固定题目列表初始化会话队列（错题练习等随机顺序场景）。"""
+    async with study_queue.session_lock(session_id):
+        async with async_session_factory() as db:
+            session = await db.get(StudySession, session_id)
+            if session is None or session.kb_id != kb_id:
+                raise StudyEngineError("训练会话不存在。")
+            ids = list(question_ids)
+            if not ids:
+                raise StudyEngineError("没有可练习的错题")
+            first = await db.get(StudyQuestion, ids[0])
+            if first is None:
+                raise StudyEngineError("错题题目不存在。")
+            await study_queue.init_session(
+                session_id,
+                mode=mode,
+                size=len(ids),
+                question_ids=[str(item) for item in ids],
+                position=1,
+            )
+            session.last_question_id = first.id
+            await db.commit()
+            return _question_out(first)
 
 
 # ---------- 知识点 / 掌握度 / 图谱 ----------

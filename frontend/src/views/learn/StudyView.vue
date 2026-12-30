@@ -15,6 +15,7 @@ import {
   type AnswerSheetEntry,
   type DrillAnswerPayload,
   type FinishResult,
+  type MistakePracticeFilters,
   type QuestionType,
   type StudyMode,
 } from '@/stores/study'
@@ -144,6 +145,7 @@ const answerLoading = ref(false)
 const reviewIndex = ref<number | null>(null)
 const answerSheetOpen = ref(false)
 const jumpPosition = ref<number | null>(null)
+const lastMistakeFilters = ref<MistakePracticeFilters>({})
 const markedIds = ref<string[]>([])
 
 const reviewing = computed(
@@ -468,6 +470,25 @@ async function startAnki(deck: string) {
   }
 }
 
+async function startMistakePractice(filters: MistakePracticeFilters = {}) {
+  finishResult.value = null
+  finishedDeck.value = null
+  reviewIndex.value = null
+  answerSheetOpen.value = false
+  lastMistakeFilters.value = { ...filters }
+  trainMode.value = 'mistakes'
+  drillLoading.value = true
+  active.value = 'train'
+  try {
+    await study.startMistakesDrill(filters)
+  } catch (e: any) {
+    active.value = 'mistakes'
+    toast.error(e.message || '启动错题练习失败')
+  } finally {
+    drillLoading.value = false
+  }
+}
+
 async function resumeTraining() {
   if (drillLoading.value) return
   active.value = 'train'
@@ -568,6 +589,10 @@ async function finish() {
 }
 
 function restartSession() {
+  if (trainMode.value === 'mistakes') {
+    void startMistakePractice(lastMistakeFilters.value)
+    return
+  }
   if (finishedDeck.value) {
     void startAnki(finishedDeck.value)
     return
@@ -844,6 +869,7 @@ onMounted(() => {
       <MistakesView
         v-else-if="active === 'mistakes'"
         @cite="openCite"
+        @practice="startMistakePractice"
       />
 
       <!-- 仿真考试 -->
@@ -1024,10 +1050,12 @@ onMounted(() => {
                     ? 'bg-amber-100/80 text-amber-700'
                     : study.sessionMode === 'anki'
                       ? 'bg-violet-100/80 text-violet-700'
-                      : 'bg-kiwi-100/80 text-kiwi-700'
+                      : study.sessionMode === 'mistakes'
+                        ? 'bg-rose-100/80 text-rose-700'
+                        : 'bg-kiwi-100/80 text-kiwi-700'
                 "
               >
-                {{ study.sessionMode === 'review' ? '复习' : study.sessionMode === 'anki' ? 'Anki 牌组' : '训练' }}
+                {{ study.sessionMode === 'review' ? '复习' : study.sessionMode === 'anki' ? 'Anki 牌组' : study.sessionMode === 'mistakes' ? '错题练习' : '训练' }}
               </span>
               <span
                 v-if="study.sessionMode === 'anki' && study.sessionDeck"

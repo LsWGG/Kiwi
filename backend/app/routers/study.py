@@ -56,6 +56,8 @@ from app.schemas.study import (
     LearnGraphOut,
     LearningTopicOut,
     MasteryOut,
+    MistakeAggregateOut,
+    MistakeGroupOut,
     MistakeListOut,
     MistakeOut,
     MockExamAnswerIn,
@@ -82,6 +84,7 @@ from app.schemas.study import (
     WeeklyReportOut,
 )
 from app.services import mock_exam as mock_service
+from app.services import study_queue
 from app.services.anki_decks import (
     AnkiDeckError,
     count_anki_cards,
@@ -107,6 +110,7 @@ from app.services.study_engine import (
     _page_for_question,
     _question_out,
     adjust_study_plan,
+    aggregate_mistakes,
     build_weak_topic_drill,
     finish_session,
     generate_drill_question,
@@ -119,8 +123,10 @@ from app.services.study_engine import (
     get_study_plan,
     grade_and_record,
     initialize_anki_session_queue,
+    initialize_fixed_session_queue,
     initialize_session_queue,
     list_exam_templates,
+    list_mistake_question_ids,
     list_mistakes,
     sync_learning_topics,
 )
@@ -308,12 +314,40 @@ async def delete_exam_template(
 @router.post("/sessions", response_model=SessionStartOut)
 async def start_session(
     kb_id: uuid.UUID,
-    mode: str = Query(default="drill", pattern="^(drill|review|anki)$"),
+    mode: str = Query(default="drill", pattern="^(drill|review|anki|mistakes)$"),
     question_type: str | None = Query(default=None),
     topic_slug: str | None = Query(default=None),
     deck: str | None = Query(default=None),
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     session: AsyncSession = Depends(get_session),
 ):
+    if mode == "mistakes":
+        ids = await list_mistake_question_ids(
+            session,
+            kb_id,
+            question_type=question_type,
+            topic_slug=topic_slug,
+            deck=deck,
+            date=date,
+        )
+        if not ids:
+            raise HTTPException(400, "当前筛选条件下没有可练习的错题")
+        sess = await StudySessionRepo(session).create(kb_id, "mistakes")
+        await session.commit()
+        try:
+            question = await initialize_fixed_session_queue(
+                sess.id, kb_id, ids, mode="mistakes"
+            )
+        except StudyEngineError as e:
+            await session.delete(sess)
+            await session.commit()
+            raise HTTPException(400, str(e)) from e
+        return SessionStartOut(
+            session_id=sess.id,
+            mode="mistakes",
+            size=len(ids),
+            question=question,
+        )
     if mode == "anki":
         name = (deck or topic_slug or "").strip()
         if not name:
@@ -423,7 +457,8 @@ async def active_session(
                 )
     is_anki = (sess.mode or "") == "anki"
     deck = sess.topic_slug if is_anki else None
-    size = 10
+    queue = await study_queue.load(sess.id)
+    size = int(queue.get("size") or 10) if queue else 10
     if is_anki and deck:
         cards = await count_anki_cards(session, kb_id, deck)
         if cards > 0:
@@ -737,11 +772,34 @@ async def mistakes(
     kb_id: uuid.UUID,
     question_type: str | None = Query(default=None),
     topic_slug: str | None = Query(default=None),
+    deck: str | None = Query(default=None),
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     limit: int = Query(default=100, ge=1, le=300),
     session: AsyncSession = Depends(get_session),
 ):
-    items, total = await list_mistakes(session, kb_id, question_type, topic_slug, limit)
+    items, total = await list_mistakes(
+        session, kb_id, question_type, topic_slug, limit, deck=deck, date=date
+    )
     return MistakeListOut(total=total, items=[MistakeOut(**i) for i in items])
+
+
+@router.get("/mistakes/aggregate", response_model=MistakeAggregateOut)
+async def mistakes_aggregate(
+    kb_id: uuid.UUID,
+    group_by: str = Query(default="deck", pattern="^(deck|date)$"),
+    question_type: str | None = Query(default=None),
+    topic_slug: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_session),
+):
+    """错题聚合查询：按 Anki 牌组或日期汇总错题数量与题型分布。"""
+    total, groups = await aggregate_mistakes(
+        session, kb_id, group_by, question_type, topic_slug
+    )
+    return MistakeAggregateOut(
+        group_by=group_by,
+        total=total,
+        items=[MistakeGroupOut(**group) for group in groups],
+    )
 
 
 @router.get("/reviews/due", response_model=ReviewDueOut)

@@ -319,11 +319,26 @@ class MistakeOut(BaseModel):
     difficulty: str
     created_at: datetime
     confidence_level: str = "unverified"
+    deck: str = ""
 
 
 class MistakeListOut(BaseModel):
     total: int
     items: list[MistakeOut]
+
+
+class MistakeGroupOut(BaseModel):
+    key: str
+    label: str
+    count: int
+    question_types: dict[str, int] = Field(default_factory=dict)
+    last_at: datetime | None = None
+
+
+class MistakeAggregateOut(BaseModel):
+    group_by: str
+    total: int
+    items: list[MistakeGroupOut] = Field(default_factory=list)
 
 
 class QuestionFeedbackIn(BaseModel):
